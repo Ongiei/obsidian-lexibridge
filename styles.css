@@ -569,8 +569,47 @@
 }
 
 /* Settings Panel Styles */
+.setting-item.lexibridge-settings-host {
+	display: block;
+	padding: 0;
+	min-width: 0;
+}
+
 .lexibridge-settings {
-	padding: 20px;
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 0;
+	padding: var(--size-4-4);
+}
+
+.lexibridge-settings-tab-content {
+	min-width: 0;
+}
+
+.lexibridge-settings .setting-item {
+	flex-wrap: wrap;
+}
+
+.lexibridge-settings .setting-item-info {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.lexibridge-settings .setting-item-control {
+	max-width: 100%;
+	flex-wrap: wrap;
+}
+
+.lexibridge-settings textarea {
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 100%;
+	min-width: 0;
+}
+
+.lexibridge-settings input,
+.lexibridge-settings select {
+	max-width: 100%;
 }
 
 .lexibridge-settings-tabs {

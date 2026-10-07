@@ -117,7 +117,9 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 	private ecdictStatus: EcdictStatus | null = null;
 	private ecdictStatusLoading = false;
 	private activeTab: SettingsTabId = 'dictionary';
-	private definitionContainerEl: HTMLElement | null = null;
+	private renderedContainerEl: HTMLElement | null = null;
+	private categoryRequestId = 0;
+	private tokenDraft: string | null = null;
 
 	constructor(app: App, plugin: LexiBridgePlugin) {
 		super(app, plugin);
@@ -125,6 +127,7 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 	}
 
 	display(): void {
+		this.renderedContainerEl = this.containerEl;
 		this.renderSettings(this.containerEl);
 	}
 
@@ -134,19 +137,48 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 			desc: 'Dictionary, vocabulary notes, reading links, Anki export, wordbook synchronization, and advanced options.',
 			aliases: ['ECDICT', 'Youdao', 'Anki', 'Eudic', '词典', '单词笔记', '阅读', '生词本同步'],
 			render: setting => {
-				const containerEl = setting.settingEl;
-				this.definitionContainerEl = containerEl;
+				// A declarative Setting is a flex row, not a page container.
+				setting.settingEl.addClass('lexibridge-settings-host');
+				setting.infoEl.remove();
+				setting.controlEl.remove();
+				const containerEl = setting.settingEl.createDiv();
+				this.renderedContainerEl = containerEl;
 				this.renderSettings(containerEl);
 				return () => {
-					if (this.definitionContainerEl === containerEl) this.definitionContainerEl = null;
-					containerEl.empty();
+					if (this.renderedContainerEl === containerEl) this.renderedContainerEl = null;
+					containerEl.remove();
 				};
 			},
 		}];
 	}
 
-	private refresh(): void {
-		this.renderSettings(this.definitionContainerEl ?? this.containerEl);
+	hide(): void {
+		this.renderedContainerEl = null;
+		this.tokenDraft = null;
+		this.categoryRequestId++;
+		this.categoriesLoading = false;
+	}
+
+	private refresh(tab?: SettingsTabId): void {
+		const containerEl = this.renderedContainerEl;
+		if (!containerEl?.isConnected || (tab && tab !== this.activeTab)) return;
+		const focused = containerEl.ownerDocument.activeElement;
+		const rowName = focused?.closest('.setting-item')?.querySelector('.setting-item-name')?.textContent;
+		const field = focused && containerEl.contains(focused) && focused.matches('input, textarea, select') ? focused : null;
+		const scrollTop = this.containerEl.scrollTop;
+		const selection = field?.matches('input[type="text"], input[type="password"], textarea')
+			? [(field as HTMLInputElement).selectionStart, (field as HTMLInputElement).selectionEnd] : null;
+		this.renderSettings(containerEl);
+		if (field && rowName) {
+			const row = Array.from(containerEl.querySelectorAll('.setting-item'))
+				.find(item => item.querySelector('.setting-item-name')?.textContent === rowName);
+			const replacement = row?.querySelector<HTMLElement>(field.tagName.toLowerCase());
+			replacement?.focus({preventScroll: true});
+			if (selection && replacement && selection[0] !== null && selection[1] !== null) {
+				(replacement as HTMLInputElement).setSelectionRange(selection[0]!, selection[1]!);
+			}
+		}
+		this.containerEl.scrollTop = scrollTop;
 	}
 
 	private renderSettings(containerEl: HTMLElement): void {
@@ -207,33 +239,42 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 			this.ecdictStatus = { installed: false, valid: false, installation: null };
 		} finally {
 			this.ecdictStatusLoading = false;
-			this.refresh();
+			this.refresh('dictionary');
 		}
 	}
 
 	private async loadCategories(): Promise<void> {
+		const requestId = ++this.categoryRequestId;
+		const token = this.plugin.settings.eudicToken;
+		const isCurrent = () => requestId === this.categoryRequestId && token === this.plugin.settings.eudicToken;
 		try {
 			this.categoriesLoading = true;
 			this.categoriesError = null;
-			const service = new EudicService(this.plugin.settings.eudicToken);
-			this.categories = await withTimeout(
+			const service = new EudicService(token);
+			const categories = await withTimeout(
 				service.getCategories('en'),
 				CATEGORY_LOAD_TIMEOUT_MS,
 				'加载欧路生词本列表'
 			);
+			if (!isCurrent()) return;
+			this.categories = categories;
 			this.categoriesLoaded = true;
 		} catch (error) {
+			if (!isCurrent()) return;
 			this.categories = [];
 			this.categoriesLoaded = false;
 			this.categoriesError = error instanceof Error ? error.message : String(error);
 			console.error('[LexiBridge] Failed to load categories:', error);
 		} finally {
-			this.categoriesLoading = false;
-			this.refresh();
+			if (isCurrent()) {
+				this.categoriesLoading = false;
+				this.refresh('sync');
+			}
 		}
 	}
 
 	private resetCategoryState(): void {
+		this.categoryRequestId++;
 		this.categories = [];
 		this.categoriesLoaded = false;
 		this.categoriesLoading = false;
@@ -665,7 +706,8 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 			.addText((text) => {
 				text
 					.setPlaceholder('欧路词典 API token')
-					.setValue(this.plugin.settings.eudicToken);
+					.setValue(this.tokenDraft ?? this.plugin.settings.eudicToken)
+					.onChange(value => { this.tokenDraft = value; });
 				text.inputEl.type = 'password';
 			})
 			.addButton((button) => {
@@ -673,11 +715,12 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 					.setButtonText('验证并保存')
 					.setCta()
 					.onClick(async () => {
-						const input = containerEl.querySelector<HTMLInputElement>('input[type="password"]');
-						const token = input?.value.trim() || '';
+						const token = (this.tokenDraft ?? this.plugin.settings.eudicToken).trim();
+						const requestId = ++this.categoryRequestId;
 						button.setDisabled(true);
 						try {
 							if (!token) {
+								this.tokenDraft = null;
 								this.plugin.settings.eudicToken = '';
 								this.plugin.settings.enableSync = false;
 								this.resetCategoryState();
@@ -694,6 +737,8 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 								CATEGORY_LOAD_TIMEOUT_MS,
 								'验证欧路 Token'
 							);
+							if (requestId !== this.categoryRequestId) return;
+							this.tokenDraft = null;
 							this.plugin.settings.eudicToken = token;
 							this.categories = categories;
 							this.categoriesLoaded = true;
@@ -704,6 +749,8 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 							this.refresh();
 							new Notice('Token 验证成功');
 						} catch (error) {
+							if (requestId !== this.categoryRequestId) return;
+							this.categoriesLoading = false;
 							const message = error instanceof Error ? error.message : String(error);
 							this.categoriesError = message;
 							new Notice(`Token 验证失败：${message}`);
