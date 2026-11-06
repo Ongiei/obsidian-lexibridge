@@ -40,7 +40,12 @@ async function run() {
 		const row = {settingEl: host, infoEl: host.createDiv(), controlEl: host.createDiv()};
 		const dispose = tab.getSettingDefinitions()[0].render(row);
 		check(host.ownerDocument.defaultView.getComputedStyle(host).display === 'block', 'Declarative host still uses flex-row layout');
-		selectTab('单词笔记');
+		const firstTab = fixture.querySelector('[role="tab"][aria-selected="true"]');
+		firstTab.dispatchEvent(new firstTab.ownerDocument.defaultView.KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));
+		check(fixture.querySelector('[role="tab"][aria-selected="true"]').textContent === '单词笔记', 'Arrow key navigation failed');
+		check(fixture.ownerDocument.activeElement.getAttribute('aria-selected') === 'true', 'Keyboard tab switch lost focus');
+		const panel = fixture.querySelector('[role="tabpanel"]');
+		check(panel.getAttribute('aria-labelledby') === fixture.querySelector('[aria-selected="true"]').id, 'Tab panel label is disconnected');
 		const textarea = fixture.querySelector('textarea');
 		textarea.focus();
 		textarea.setSelectionRange(1, 2);
@@ -54,6 +59,9 @@ async function run() {
 				selectTab(name);
 				const root = fixture.querySelector('.lexibridge-settings');
 				check(root.firstElementChild.clientWidth > 0, `${name}: tab navigation collapsed at ${width}px`);
+				const heading = root.querySelector('.setting-item-heading .setting-item-info');
+				const label = root.querySelector('.setting-item:not(.setting-item-heading) .setting-item-info');
+				check(Math.abs(heading.getBoundingClientRect().left - label.getBoundingClientRect().left) <= 1, `${name}: native row padding broke label alignment`);
 				check(root.scrollWidth <= root.clientWidth + 1, `${name}: horizontal overflow at ${width}px`);
 				for (const control of root.querySelectorAll('input, textarea, select, button')) {
 					if (control.closest('[role="tablist"]')) continue; // intentionally scrollable navigation
@@ -63,6 +71,25 @@ async function run() {
 				}
 			}
 		}
+		fake.settings.eudicToken = 'saved-test-token';
+		tab.categoriesLoaded = true; // Render the privacy notice without a network request.
+		selectTab('生词本同步');
+		const warning = fixture.querySelector('.lexibridge-warning-text');
+		check(warning?.textContent.includes('Token 以明文存储'), 'Token privacy disclosure is missing');
+		const warningStyle = warning.ownerDocument.defaultView.getComputedStyle(warning);
+		check(warningStyle.color !== warningStyle.backgroundColor, 'Token privacy notice has invisible text');
+		check(warning.getBoundingClientRect().height > 0, 'Token privacy notice is hidden');
+		const body = fixture.ownerDocument.body;
+		const originalTheme = body.className;
+		try {
+			for (const theme of ['theme-light', 'theme-dark']) {
+				body.removeClass('theme-light', 'theme-dark');
+				body.addClass(theme);
+				const colors = warning.ownerDocument.defaultView.getComputedStyle(warning);
+				check(colors.color !== colors.backgroundColor, `${theme}: invisible privacy disclosure`);
+			}
+		} finally { body.className = originalTheme; }
+		fake.settings.eudicToken = '';
 		selectTab('生词本同步');
 		const password = fixture.querySelector('input[type="password"]');
 		password.value = 'unsaved-test-token';

@@ -6,7 +6,7 @@ import {
 	DEFAULT_ANKI_FRONT_TEMPLATE,
 } from './types';
 
-export function renderAnkiSettingsSection(containerEl: HTMLElement, plugin: LexiBridgePlugin): void {
+export function renderAnkiSettingsSection(containerEl: HTMLElement, plugin: LexiBridgePlugin, refresh?: () => void): void {
 	new Setting(containerEl)
 		.setName('Anki 导出')
 		.setHeading();
@@ -109,6 +109,8 @@ export function renderAnkiSettingsSection(containerEl: HTMLElement, plugin: Lexi
 				});
 		});
 
+	new Setting(containerEl).setName('连接与权限').setHeading();
+
 	new Setting(containerEl)
 		.setName('AnkiConnect 地址')
 		.setDesc('默认只允许本机 127.0.0.1 或 localhost；远程地址需要显式开启。')
@@ -128,6 +130,8 @@ export function renderAnkiSettingsSection(containerEl: HTMLElement, plugin: Lexi
 				await plugin.saveSettings();
 			});
 		});
+
+	new Setting(containerEl).setName('卡片模板').setHeading();
 
 	new Setting(containerEl)
 		.setName('卡片正面模板')
@@ -169,8 +173,11 @@ export function renderAnkiSettingsSection(containerEl: HTMLElement, plugin: Lexi
 			plugin.settings.anki.backTemplate = DEFAULT_ANKI_BACK_TEMPLATE;
 			plugin.settings.anki.cardCss = DEFAULT_ANKI_CARD_CSS;
 			await plugin.saveSettings();
-			new Notice('已恢复默认 Anki 模板，重新打开设置页即可查看。');
+			refresh?.();
+			new Notice('已恢复默认 Anki 模板。');
 		}));
+
+	new Setting(containerEl).setName('同步预览').setHeading();
 
 	new Setting(containerEl)
 		.setName('预览完整同步')

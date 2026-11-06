@@ -568,36 +568,139 @@
 	overflow-wrap: anywhere;
 }
 
-/* Settings Panel Styles */
+/* Settings: native controls, stable columns, full-width editors. */
 .setting-item.lexibridge-settings-host {
 	display: block;
 	padding: 0;
 	min-width: 0;
+	background: var(--background-primary);
 }
 
 .lexibridge-settings {
 	box-sizing: border-box;
+	container-type: inline-size;
 	width: 100%;
 	min-width: 0;
-	padding: var(--size-4-4);
+	padding: var(--size-4-2) 0;
+}
+
+.lexibridge-settings-tabs {
+	display: flex;
+	gap: var(--size-4-1);
+	overflow-x: auto;
+	border-bottom: 1px solid var(--background-modifier-border);
+	padding: 0 var(--size-4-1);
+}
+
+.lexibridge-settings-tabs .lexibridge-settings-tab {
+	flex: 0 0 auto;
+	min-height: 44px;
+	padding: var(--size-4-2) var(--size-4-3);
+	border: 0;
+	border-bottom: 2px solid transparent;
+	border-radius: 0;
+	box-shadow: none;
+	background: transparent;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.lexibridge-settings-tabs .lexibridge-settings-tab:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.lexibridge-settings-tabs .lexibridge-settings-tab.is-active {
+	border-bottom-color: var(--interactive-accent);
+	color: var(--text-normal);
+	font-weight: var(--font-semibold);
+}
+
+.lexibridge-settings-tab:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: -4px;
 }
 
 .lexibridge-settings-tab-content {
 	min-width: 0;
+	padding: var(--size-4-5) var(--size-4-1);
 }
 
-.lexibridge-settings .setting-item {
-	flex-wrap: wrap;
+.lexibridge-settings-section + .lexibridge-settings-section {
+	margin-top: var(--size-4-8);
+}
+
+.lexibridge-settings .lexibridge-settings-section > .setting-item:not(.setting-item-heading) {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 220px);
+	align-items: center;
+	gap: var(--size-4-2) var(--size-4-6);
+	padding: var(--size-4-4) 0;
+	border: 0;
+	border-bottom: 1px solid var(--background-modifier-border);
 }
 
 .lexibridge-settings .setting-item-info {
 	min-width: 0;
+	margin: 0;
 	overflow-wrap: anywhere;
 }
 
+.lexibridge-settings .setting-item-name {
+	font-size: var(--font-ui-small);
+	line-height: 1.5;
+}
+
+.lexibridge-settings .setting-item-description {
+	margin-top: var(--size-2-1);
+	font-size: var(--font-ui-smaller);
+	line-height: 1.6;
+	color: var(--text-muted);
+}
+
 .lexibridge-settings .setting-item-control {
+	min-width: 0;
 	max-width: 100%;
+	gap: var(--size-4-2);
 	flex-wrap: wrap;
+	justify-content: flex-end;
+	padding: 0;
+}
+
+.lexibridge-settings .lexibridge-settings-section > .setting-item-heading {
+	display: block;
+	margin: 0;
+	padding: 0 0 var(--size-4-2);
+	border: 0;
+}
+
+.lexibridge-settings .setting-item-heading .setting-item-name {
+	font-size: var(--font-ui-medium);
+	font-weight: var(--font-semibold);
+}
+
+.lexibridge-settings .lexibridge-setting-wide > .setting-item-info,
+.lexibridge-settings .lexibridge-setting-wide > .setting-item-control {
+	grid-column: 1 / -1;
+}
+
+.lexibridge-settings .lexibridge-setting-wide > .setting-item-control {
+	justify-content: flex-start;
+}
+
+.lexibridge-settings input[type="text"],
+.lexibridge-settings input[type="password"],
+.lexibridge-settings input[type="number"],
+.lexibridge-settings select {
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 0;
+	max-width: 100%;
+}
+
+.lexibridge-settings .lexibridge-setting-wide input {
+	flex: 1 1 180px;
+	width: auto;
 }
 
 .lexibridge-settings textarea {
@@ -605,42 +708,51 @@
 	width: 100%;
 	max-width: 100%;
 	min-width: 0;
+	resize: vertical;
+	line-height: 1.6;
 }
 
-.lexibridge-settings input,
-.lexibridge-settings select {
-	max-width: 100%;
+.lexibridge-settings .lexibridge-settings-code {
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+	tab-size: 2;
 }
 
-.lexibridge-settings-tabs {
-	display: flex;
-	gap: 4px;
-	overflow-x: auto;
-	padding-bottom: 8px;
-	border-bottom: 1px solid var(--background-modifier-border);
-}
-
-.lexibridge-settings-tab {
-	flex: 0 0 auto;
-	padding: 6px 10px;
-	border: 0;
-	border-radius: 4px;
-	background: transparent;
+.lexibridge-settings .lexibridge-setting-note,
+.lexibridge-settings .lexibridge-warning-text {
+	margin: var(--size-4-3) 0;
+	padding: var(--size-4-3);
 	color: var(--text-muted);
+	background: var(--background-secondary);
+	border: 0;
+	border-radius: var(--radius-s);
+	font-size: var(--font-ui-smaller);
+	line-height: 1.6;
 }
 
-.lexibridge-settings-tab:hover {
-	background: var(--background-modifier-hover);
+.lexibridge-settings .lexibridge-warning-text {
 	color: var(--text-normal);
+	border: 1px solid var(--background-modifier-border);
 }
 
-.lexibridge-settings-tab.is-active {
-	background: var(--interactive-accent);
-	color: var(--text-on-accent);
-}
+@container (max-width: 480px) {
+	.lexibridge-settings .lexibridge-settings-section > .setting-item:not(.setting-item-heading) {
+		grid-template-columns: minmax(0, 1fr) auto;
+		column-gap: var(--size-4-3);
+	}
 
-.lexibridge-settings-tab-content {
-	padding-top: 8px;
+	.lexibridge-settings .setting-item:not(.mod-toggle) > .setting-item-info,
+	.lexibridge-settings .setting-item:not(.mod-toggle) > .setting-item-control {
+		grid-column: 1 / -1;
+	}
+
+	.lexibridge-settings .setting-item:not(.mod-toggle) > .setting-item-control {
+		justify-content: flex-start;
+	}
+
+	.lexibridge-settings button {
+		min-height: 44px;
+	}
 }
 
 .lexibridge-source-switcher {
@@ -851,11 +963,12 @@
 }
 
 .lexibridge-warning-text {
-	color: var(--text-warning);
+	color: var(--text-normal);
 	font-size: 0.85em;
 	margin: -8px 0 12px 0;
 	padding: 8px 12px;
-	background: var(--background-modifier-warning);
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
 	border-radius: 4px;
 }
 

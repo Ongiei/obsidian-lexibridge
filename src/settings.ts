@@ -23,6 +23,9 @@ import {DictionaryProviderId} from './dictionary-provider';
 import {normalizeVaultFolderPath} from './utils/vault-path';
 import {markDestructive} from './ui/destructive-button';
 
+import {arrangeSettings} from "./ui/settings-layout";
+
+let settingsInstance = 0;
 const CATEGORY_LOAD_TIMEOUT_MS = 15000;
 type SettingsTabId = 'dictionary' | 'notes' | 'reading' | 'anki' | 'sync' | 'advanced';
 export type VirtualLinkClickAction = 'preview' | 'open-note' | 'convert-link';
@@ -117,6 +120,7 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 	private ecdictStatus: EcdictStatus | null = null;
 	private ecdictStatusLoading = false;
 	private activeTab: SettingsTabId = 'dictionary';
+	private readonly panelId = `lexibridge-settings-${++settingsInstance}`;
 	private renderedContainerEl: HTMLElement | null = null;
 	private categoryRequestId = 0;
 	private tokenDraft: string | null = null;
@@ -201,15 +205,19 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 		}
 
 		this.renderTabs(containerEl);
-		const contentEl = containerEl.createDiv({cls: 'lexibridge-settings-tab-content'});
+		const contentEl = containerEl.createDiv({
+			cls: 'lexibridge-settings-tab-content',
+			attr: {id: this.panelId, role: 'tabpanel', 'aria-labelledby': `${this.panelId}-${this.activeTab}`},
+		});
 		if (this.activeTab === 'dictionary') {
 			this.renderLocalDictionarySection(contentEl);
 			this.renderOnlineDictionarySection(contentEl);
 		} else if (this.activeTab === 'notes') this.renderTemplateSection(contentEl);
 		else if (this.activeTab === 'reading') this.renderReadingSection(contentEl);
-		else if (this.activeTab === 'anki') renderAnkiSettingsSection(contentEl, this.plugin);
+		else if (this.activeTab === 'anki') renderAnkiSettingsSection(contentEl, this.plugin, () => this.refresh());
 		else if (this.activeTab === 'sync') this.renderSyncSection(contentEl);
 		else this.renderAdvancedSection(contentEl);
+		arrangeSettings(contentEl);
 	}
 
 	private renderTabs(containerEl: HTMLElement): void {
@@ -217,16 +225,28 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 			['dictionary', '词典'], ['notes', '单词笔记'], ['reading', '阅读'],
 			['anki', 'Anki'], ['sync', '生词本同步'], ['advanced', '高级'],
 		];
-		const tabList = containerEl.createDiv({cls: 'lexibridge-settings-tabs', attr: {role: 'tablist'}});
-		for (const [id, label] of tabs) {
+		const tabList = containerEl.createDiv({cls: 'lexibridge-settings-tabs', attr: {role: 'tablist', 'aria-label': '设置分类'}});
+		for (const [index, [id, label]] of tabs.entries()) {
 			const tab = tabList.createEl('button', {
 				cls: `lexibridge-settings-tab${id === this.activeTab ? ' is-active' : ''}`,
 				text: label,
-				attr: {role: 'tab', 'aria-selected': String(id === this.activeTab)},
+				attr: {id: `${this.panelId}-${id}`, role: 'tab', 'aria-selected': String(id === this.activeTab),
+					'aria-controls': this.panelId, tabindex: id === this.activeTab ? '0' : '-1'},
 			});
 			tab.addEventListener('click', () => {
 				this.activeTab = id;
 				this.refresh();
+				containerEl.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus({preventScroll: true});
+			});
+			tab.addEventListener('keydown', event => {
+				const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length
+					: event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
+					: event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
+				if (next < 0) return;
+				event.preventDefault();
+				this.activeTab = tabs[next]![0];
+				this.refresh();
+				containerEl.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus({preventScroll: true});
 			});
 		}
 	}
@@ -446,6 +466,8 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				}));
 
+		new Setting(containerEl).setName('链接范围').setHeading();
+
 		new Setting(containerEl)
 			.setName('跳过单词笔记文件夹')
 			.setDesc('不在单词笔记内部批量添加或显示虚拟链接')
@@ -653,6 +675,8 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 					});
 			});
 
+		new Setting(containerEl).setName('笔记模板').setHeading();
+
 		new Setting(containerEl)
 			.setName('Frontmatter 模板')
 			.setDesc('可用变量：{{word}}、{{aliases_yaml}}、{{dict_source_yaml}}、{{eudic_lists_yaml}}、{{exams_yaml}}、{{pos_yaml}}')
@@ -843,6 +867,8 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 			}
 		}
 
+		new Setting(containerEl).setName('同步与保护').setHeading();
+
 		new Setting(containerEl)
 			.setName('启用同步')
 			.setDesc('启用欧路词典和 Obsidian 之间的双向同步')
@@ -902,7 +928,9 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 					});
 			}
 
-			new Setting(containerEl)
+			new Setting(containerEl).setName('自动同步').setHeading();
+
+		new Setting(containerEl)
 				.setName('启动时同步')
 				.setDesc('插件加载时自动同步')
 				.addToggle((toggle) => {
