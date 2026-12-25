@@ -1,3 +1,5 @@
+import {isShardPath, SHARD_FOLDER, shardLink, wordKey} from './word-shard-format';
+import {isShardContent, isShardFile, atomicDefinition, readWordProperties, scanShardWords, WordShardStore, type ShardEdit} from './word-shard-store';
 import {App, Notice, TAbstractFile, TFile, TFolder} from 'obsidian';
 import {EudicCategory, EudicService, EudicWord} from './eudic';
 import {LexiBridgeSettings} from './settings';
@@ -31,6 +33,7 @@ const FILE_CACHE_BATCH_SIZE = 25;
 export interface SyncCategoryState {
 	name: string;
 	folderName: string;
+	previousFolders?: string[];
 	syncedWords: string[];
 }
 
@@ -108,6 +111,8 @@ export interface SyncHistoryEntry {
 	path: string;
 	categoryId?: string;
 	content?: string;
+	sharded?: boolean;
+	shardPath?: string;
 	undone?: boolean;
 }
 
@@ -167,7 +172,7 @@ export class SyncService {
 	private categoryIdToName = new Map<string, string>();
 	private categoryContexts = new Map<string, CategoryContext>();
 	private cloudWordsWithCategories = new Map<string, CloudWordData>();
-	private localWordToFile = new Map<string, TFile>();
+	private shardRecords = new Map<string, Map<string, Awaited<ReturnType<typeof scanShardWords>>[number]>>();
 	private fileContentCache = new Map<string, string>();
 	private dataWriteQueue: Promise<void> = Promise.resolve();
 	private pendingDeleteEntryIds: string[] = [];
@@ -213,12 +218,18 @@ export class SyncService {
 				categories[id] = {
 					name: state.name,
 					folderName: state.folderName,
+					...(Array.isArray(state.previousFolders) ? {previousFolders: state.previousFolders.filter(folder => typeof folder === 'string')} : {}),
 					syncedWords: normalizeWords(state.syncedWords),
 				};
 			}
 			return {version: 2, lastSyncTime: candidate.lastSyncTime || 0, categories};
 		}
 		return null;
+	}
+
+	private previousShardFolders(state: SyncCategoryState | undefined, current: string): string[] {
+		if (!state) return [];
+		return [...new Set([state.folderName, ...(state.previousFolders ?? [])])].filter(name => name !== current);
 	}
 
 	private async writeManifest(manifest: SyncManifest): Promise<void> {
@@ -231,7 +242,9 @@ export class SyncService {
 	private async saveContextsAsManifest(base?: SyncManifest | null): Promise<void> {
 		const categories: Record<string, SyncCategoryState> = {...(base?.categories || {})};
 		for (const context of this.categoryContexts.values()) {
+			const previous = this.previousShardFolders(categories[context.id], context.folderName);
 			categories[context.id] = {
+				...(previous.length ? {previousFolders: previous} : {}),
 				name: context.name,
 				folderName: context.folderName,
 				syncedWords: [...context.manifestWords].sort(),
@@ -248,7 +261,21 @@ export class SyncService {
 			'getCategories'
 		);
 		this.categoryIdToName = new Map(categories.map(category => [category.id, category.name]));
-		return categories.filter(category => selected.has(category.id));
+		const matched = categories.filter(category => selected.has(category.id));
+		if (matched.length !== selected.size || new Set(matched.map(category => category.id)).size !== selected.size) {
+			throw new Error('欧路未完整返回已选生词本，请重新加载并检查选择');
+		}
+		return matched;
+	}
+
+	private rootWordCategory(lists: unknown, categories: EudicCategory[]): string | undefined {
+		const names = (Array.isArray(lists) ? lists : [lists]).filter((name): name is string => typeof name === 'string' && Boolean(name.trim()));
+		if (!names.length) return this.settings.defaultUploadCategoryId || categories[0]?.id;
+		for (const name of names) {
+			const match = categories.find(category => category.name === name);
+			if (match) return match.id;
+		}
+		return undefined;
 	}
 
 	private allocateFolderNames(categories: EudicCategory[]): Map<string, string> {
@@ -286,6 +313,7 @@ export class SyncService {
 			const previous = manifest?.categories[category.id];
 			const previousPath = previous ? `${this.settings.folderPath}/${previous.folderName}` : '';
 			const desiredPath = `${this.settings.folderPath}/${desiredName}`;
+			if (desiredName === SHARD_FOLDER) throw new Error('欧路生词本名称与词库分片目录重名');
 			let scanPath = desiredPath;
 			if (previousPath && previousPath !== desiredPath) {
 				const oldFolder = this.app.vault.getAbstractFileByPath(previousPath);
@@ -307,17 +335,14 @@ export class SyncService {
 		}
 		const root = this.app.vault.getAbstractFileByPath(this.settings.folderPath);
 		if (root instanceof TFolder) {
-			const byName = new Map(categories.map(category => [category.name, category.id]));
 			const fallback = this.settings.defaultUploadCategoryId || categories[0]?.id;
 			if (fallback) {
 				for (const child of [...root.children]) {
-					if (!(child instanceof TFile) || child.extension !== 'md') continue;
+					if (!(child instanceof TFile) || child.extension !== 'md' || isShardFile(this.app, child)) continue;
 					const frontmatter = toRecord(this.app.metadataCache.getFileCache(child)?.frontmatter);
 					const lists = frontmatter?.eudic_lists;
-					const preferred = Array.isArray(lists)
-						? lists.map(value => typeof value === 'string' ? byName.get(value) : undefined).find(Boolean)
-						: undefined;
-					const categoryId = preferred || fallback;
+					const categoryId = this.rootWordCategory(lists, categories);
+					if (!categoryId) continue;
 					const folderName = allocated.get(categoryId);
 					if (!folderName) continue;
 					const targetPath = `${this.settings.folderPath}/${folderName}/${child.name}`;
@@ -348,12 +373,12 @@ export class SyncService {
 				`getWords ${category.name} page ${page}`
 			);
 			if (batch.length === 0) return words;
-			const signature = batch.map(item => item.word?.trim().toLowerCase() || '').join('\u0000');
+			const signature = batch.map(item => wordKey(item.word || '')).join('\u0000');
 			if (page > 0 && signature === previousSignature) throw new Error(`生词本“${category.name}”返回了重复分页`);
 			previousSignature = signature;
 			for (const item of batch) {
 				const word = item.word?.trim();
-				if (word) words.set(word.toLowerCase(), {...item, word});
+				if (word) words.set(wordKey(word), {...item, word});
 			}
 			if (batch.length < 100) return words;
 		}
@@ -365,6 +390,7 @@ export class SyncService {
 		const folder = this.app.vault.getAbstractFileByPath(folderPath);
 		if (!(folder instanceof TFolder)) return files;
 		for (const child of getMarkdownFilesRecursively(folder)) {
+			if (isShardFile(this.app, child)) continue;
 			const frontmatter = toRecord(this.app.metadataCache.getFileCache(child)?.frontmatter);
 			const tags = frontmatter?.tags;
 			if (Array.isArray(tags) && (tags.includes('lexibridge/cloud-deleted') || tags.includes('eudicbridge/cloud-deleted'))) continue;
@@ -376,7 +402,7 @@ export class SyncService {
 
 	private getLocalWord(file: TFile): string {
 		const frontmatter = toRecord(this.app.metadataCache.getFileCache(file)?.frontmatter);
-		return (typeof frontmatter?.word === 'string' ? frontmatter.word : file.basename).trim().toLowerCase();
+		return wordKey(typeof frontmatter?.word === 'string' ? frontmatter.word : file.basename);
 	}
 
 	async dryRun(): Promise<SyncDryRunResult> {
@@ -393,12 +419,13 @@ export class SyncService {
 			if (categories.length === 0) throw new Error('未找到设置中选择的欧路生词本，请重新加载生词本列表');
 			result.manifestMissing = !manifest;
 			result.resetManifest = !manifest;
+			const records = await scanShardWords(this.app, this.settings.folderPath);
 			const folderPlan = this.planCategoryFolders(categories, manifest);
 			result.localPreparations = folderPlan.preparations;
 			const cloudMaps = await Promise.all(categories.map(category => this.fetchCategoryWords(category)));
 			this.categoryContexts.clear();
 			this.cloudWordsWithCategories.clear();
-			this.localWordToFile.clear();
+			this.shardRecords.clear();
 
 			for (let index = 0; index < categories.length; index += 1) {
 				const category = categories[index]!;
@@ -407,6 +434,25 @@ export class SyncService {
 				const localFiles = this.scanLocalFolderPath(folderPlan.scanPaths.get(category.id)!);
 				for (const [word, file] of folderPlan.rootFiles.get(category.id) ?? []) {
 					if (word) localFiles.set(word, file);
+				}
+				const scanPath = folderPlan.scanPaths.get(category.id)!;
+				const previousFolders = this.previousShardFolders(manifest?.categories[category.id], folderName)
+					.filter(name => ![...folderPlan.folderNames].some(([id, folder]) => id !== category.id && folder === name));
+				const shardWords = new Map<string, typeof records[number]>();
+				this.shardRecords.set(category.id, shardWords);
+				for (const record of records) {
+					const key = wordKey(record.entry.word);
+					const parent = record.path.slice(0, record.path.lastIndexOf('/'));
+					const properties = readWordProperties(record.entry.markdown);
+					const lists: unknown = properties.eudic_lists;
+					const preferred = this.rootWordCategory(lists, categories);
+					if (!previousFolders.includes(parent.slice(this.settings.folderPath.length + 1)) && !record.path.startsWith(`${scanPath}/`)
+						&& !(parent === this.settings.folderPath && preferred === category.id)) continue;
+					const tags: unknown = properties.tags;
+					if (Array.isArray(tags) && (tags.includes('lexibridge/cloud-deleted') || tags.includes('eudicbridge/cloud-deleted'))) continue;
+					if (localFiles.has(key)) throw new Error(`词条“${record.entry.word}”存在多个来源，请完成词库迁移后再同步`);
+					localFiles.set(key, record.file);
+					shardWords.set(key, record);
 				}
 				const storedBaseline = manifest?.categories[category.id]?.syncedWords;
 				const baseline = storedBaseline || [...localFiles.keys()].filter(word => cloudWords.has(word));
@@ -427,7 +473,6 @@ export class SyncService {
 					manifestWords,
 				};
 				this.categoryContexts.set(category.id, context);
-				for (const [word, file] of localFiles) this.localWordToFile.set(word, file);
 				for (const [word, item] of cloudWords) {
 					const existing = this.cloudWordsWithCategories.get(word);
 					if (existing) existing.categories.push(category.name);
@@ -468,7 +513,9 @@ export class SyncService {
 			categoryName: context.name,
 			folderName: context.folderName,
 			word,
-			path: context.localFiles.get(word)?.path || expectedPath(word),
+			path: this.shardRecords.get(context.id)?.get(word)
+				? shardLink(context.localFiles.get(word)!.path, this.shardRecords.get(context.id)!.get(word)!.entry.word)
+				: context.localFiles.get(word)?.path || expectedPath(word),
 		});
 		return [
 			...diff.localAdded.map(word => makeDifference('localAdded', word)),
@@ -511,6 +558,7 @@ export class SyncService {
 		let localPreparationsCompleted = false;
 		let unresolvedRemoteResult = false;
 		const pendingHistory: Array<Omit<SyncHistoryEntry, 'id' | 'timestamp'>> = [];
+		const shardEdits: Array<{operation: SyncOperation; edit: ShardEdit; history?: Omit<SyncHistoryEntry, 'id' | 'timestamp'>}> = [];
 		try {
 			for (const preparation of dryRunResult.localPreparations ?? []) {
 				if (abortSignal?.aborted) break;
@@ -580,6 +628,11 @@ export class SyncService {
 				if (abortSignal?.aborted) break;
 				progressCallback?.(++current, operations.length, operation.word);
 				try {
+					const pending = this.planShardEdit(operation);
+					if (pending) {
+						shardEdits.push({operation, ...pending});
+						continue;
+					}
 					if (operation.type === 'download') {
 						await this.downloadWord(operation);
 						stats.downloaded += 1;
@@ -596,6 +649,24 @@ export class SyncService {
 				} catch (error) {
 					stats.failed += 1;
 					errors.push(`${operation.type} “${operation.word}”: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			}
+			if (shardEdits.length && !abortSignal?.aborted) {
+				const pending = new Map(shardEdits.map(item => [item.edit, item]));
+				try {
+					await new WordShardStore(this.app, this.settings.folderPath).edit([...pending.keys()], edit => {
+						const item = pending.get(edit);
+						if (!item) return;
+						pending.delete(edit);
+						this.applySuccessfulOperation(item.operation);
+						if (item.history) {
+							pendingHistory.push(item.history);
+							stats.trashedLocally++;
+						} else stats.downloaded++;
+					});
+				} catch (error) {
+					stats.failed += pending.size;
+					errors.push(error instanceof Error ? error.message : String(error));
 				}
 			}
 			if (pendingHistory.length > 0) await this.appendHistoryBatch(pendingHistory);
@@ -664,6 +735,35 @@ export class SyncService {
 		else context.manifestWords.delete(operation.word);
 	}
 
+	private planShardEdit(operation: SyncOperation): {edit: ShardEdit; history?: Omit<SyncHistoryEntry, 'id' | 'timestamp'>} | null {
+		const record = this.shardRecords.get(operation.categoryId)?.get(wordKey(operation.word));
+		const categoryPath = `${this.settings.folderPath}/${operation.folderName}`;
+		const relativePath = record?.path.slice(this.settings.folderPath.length + 1) ?? '';
+		const categorySeparator = relativePath.indexOf('/');
+		const recordPath = record && isShardPath(record.file.path) && categorySeparator >= 0
+			? categoryPath + relativePath.slice(categorySeparator)
+			: record?.path;
+		if (operation.type === 'trash_local' && record && recordPath) {
+			const content = record.entry.markdown;
+			return {
+				edit: {path: recordPath, word: record.entry.word, update: current => {
+					if (current !== content) throw new Error(`词条已发生变化：${record.entry.word}`);
+					return undefined;
+				}},
+				history: {type: 'cloud-delete', word: record.entry.word, path: recordPath, categoryId: operation.categoryId, content, sharded: true, shardPath: record.file.path},
+			};
+		}
+		if (operation.type !== 'download') return null;
+		const item = this.categoryContexts.get(operation.categoryId)?.cloudWords.get(operation.word);
+		const word = item?.word || operation.word;
+		const path = recordPath || `${categoryPath}/${getValidFilename(word)}.md`;
+		if (!record && (this.settings.wordStorageMode !== 'sharded' || this.app.vault.getAbstractFileByPath(path))) return null;
+		const content = this.generateMarkdown(word, item?.exp || '', [operation.categoryName]);
+		return {edit: {path, word, update: current => current === undefined
+			? content
+			: MarkdownGenerator.mergeWithExisting(current, content, this.settings.protectedHeadings)}};
+	}
+
 	private async downloadWord(operation: SyncOperation): Promise<void> {
 		const context = this.categoryContexts.get(operation.categoryId);
 		const item = context?.cloudWords.get(operation.word);
@@ -673,13 +773,15 @@ export class SyncService {
 		const existing = this.app.vault.getAbstractFileByPath(path);
 		if (existing instanceof TFile) {
 			await this.withInternalMutation(() => this.app.vault.process(existing, current =>
-				MarkdownGenerator.mergeWithExisting(current, content, this.settings.protectedHeadings)));
+				this.settings.readingProvider === 'note-definitions'
+					? atomicDefinition(MarkdownGenerator.mergeWithExisting(current, content, this.settings.protectedHeadings))
+					: MarkdownGenerator.mergeWithExisting(current, content, this.settings.protectedHeadings)));
 			context?.localFiles.set(operation.word, existing);
 			return;
 		}
 		await this.ensureFolder(`${this.settings.folderPath}/${operation.folderName}`);
 		const created = await withTimeout(
-			this.withInternalMutation(() => this.app.vault.create(path, content)),
+			this.withInternalMutation(() => this.app.vault.create(path, this.settings.readingProvider === 'note-definitions' ? atomicDefinition(content) : content)),
 			FILE_TIMEOUT_MS,
 			`create ${operation.word}`
 		);
@@ -731,20 +833,21 @@ export class SyncService {
 	}
 
 	async handleFileCreated(file: TFile): Promise<void> {
-		if (this.internalMutation || this.isSyncing || !this.isWordFile(file.path)) return;
+		if (this.internalMutation || this.isSyncing || isShardFile(this.app, file) || !this.isWordFile(file.path)) return;
 		const content = await this.app.vault.read(file).catch(() => '');
+		if (isShardContent(content)) return;
 		this.fileContentCache.set(file.path, content);
 		await this.appendHistory({type: 'local-add', word: file.basename, path: file.path});
 	}
 
 	async handleFileModified(file: TFile): Promise<void> {
-		if (!this.isWordFile(file.path)) return;
+		if (isShardFile(this.app, file) || !this.isWordFile(file.path)) return;
 		const content = await this.app.vault.read(file).catch(() => '');
-		if (content) this.fileContentCache.set(file.path, content);
+		if (content && !isShardContent(content)) this.fileContentCache.set(file.path, content);
 	}
 
 	async handleFileDeleted(file: TFile): Promise<void> {
-		if (this.internalMutation || this.isSyncing || !this.isWordFile(file.path)) return;
+		if (this.internalMutation || this.isSyncing || isShardFile(this.app, file) || !this.isWordFile(file.path)) return;
 		const manifest = await this.loadManifest();
 		const category = this.findCategoryForPath(file.path, manifest);
 		const entry = await this.appendHistory({
@@ -807,7 +910,9 @@ export class SyncService {
 		}
 		try {
 			if (manifest) {
-				manifest.categories[categoryId] = {...manifest.categories[categoryId]!, name: newName, folderName: newName};
+				const previous = manifest.categories[categoryId]!;
+				manifest.categories[categoryId] = {...previous, name: newName, folderName: newName,
+					previousFolders: this.previousShardFolders(previous, newName)};
 				await this.writeManifest(manifest);
 			}
 			new Notice(`已将欧路生词本重命名为“${newName}”`);
@@ -856,7 +961,9 @@ export class SyncService {
 			: await this.rebuildDeletedWord(entry);
 		if (!content) return false;
 		await this.ensureFolder(entry.path.split('/').slice(0, -1).join('/'));
-		if (!this.app.vault.getAbstractFileByPath(entry.path)) {
+		if (entry.sharded && this.settings.wordStorageMode === 'sharded') {
+			await new WordShardStore(this.app, this.settings.folderPath).edit([{path: entry.path, word: entry.word, preferredShardPath: entry.shardPath, update: current => current ?? content}]);
+		} else if (!this.app.vault.getAbstractFileByPath(entry.path)) {
 			await this.withInternalMutation(() => this.app.vault.create(entry.path, content));
 		}
 		await this.enqueueDataWrite(async () => {
@@ -915,7 +1022,7 @@ export class SyncService {
 		while (pending.length > 0) {
 			const item = pending.pop();
 			if (item instanceof TFolder) pending.push(...item.children);
-			else if (item instanceof TFile && item.extension === 'md') files.push(item);
+			else if (item instanceof TFile && item.extension === 'md' && !isShardFile(this.app, item)) files.push(item);
 		}
 		files.sort((left, right) => right.stat.mtime - left.stat.mtime);
 		const selected = files.slice(0, FILE_CACHE_LIMIT);
@@ -924,7 +1031,7 @@ export class SyncService {
 			const contents = await Promise.all(batch.map(file => this.app.vault.read(file).catch(() => '')));
 			batch.forEach((file, index) => {
 				const content = contents[index];
-				if (content) this.fileContentCache.set(file.path, content);
+				if (content && !isShardContent(content)) this.fileContentCache.set(file.path, content);
 			});
 			await new Promise<void>(resolve => window.setTimeout(resolve, 0));
 		}
@@ -938,7 +1045,7 @@ export class SyncService {
 	}
 
 	private isWordFile(path: string): boolean {
-		return path.endsWith('.md') && path.startsWith(`${this.settings.folderPath.replace(/\/$/, '')}/`);
+		return !isShardPath(path) && path.endsWith('.md') && path.startsWith(`${this.settings.folderPath.replace(/\/$/, '')}/`);
 	}
 }
 

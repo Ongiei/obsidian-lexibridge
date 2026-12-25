@@ -23,7 +23,9 @@ async function run() {
 		getEcdictStatus: () => new Promise(resolve => { resolveStatus = resolve; }),
 		saveSettings: async () => { saveCount++; },
 		reconfigureServices: () => {},
+		requestStorageMigration: () => {},
 		refreshVirtualLinks: () => {},
+		updateRibbonIcons: () => {},
 	};
 	fake.settings.eudicToken = '';
 	fake.settings.enableSync = false;
@@ -71,6 +73,25 @@ async function run() {
 				}
 			}
 		}
+		selectTab('单词笔记');
+		const storageRow = [...fixture.querySelectorAll('.setting-item')].find(el => el.querySelector('.setting-item-name')?.textContent === '词条存储方式');
+		check(!!storageRow?.querySelector('option[value="sharded"]'), 'Sharded storage is unavailable');
+		selectTab('阅读');
+		const selectProvider = value => {
+			const provider = fixture.querySelector('select:has(option[value="note-definitions"])');
+			check(provider, 'Reading provider selector is missing');
+			provider.value = value;
+			provider.dispatchEvent(new provider.ownerDocument.defaultView.Event('change', {bubbles: true}));
+		};
+		selectProvider('note-definitions');
+		await settle();
+		check(fake.settings.readingProvider === 'note-definitions', 'Reading provider was not saved');
+		check(!fixture.querySelector('option[value="convert-link"]'), 'Built-in link actions remain visible in Note Definitions mode');
+		selectProvider('lexibridge');
+		await settle();
+		check(!!fixture.querySelector('option[value="convert-link"]'), 'Built-in link actions did not return');
+		check(saveCount === 2, 'Reading provider changes were not persisted');
+		const savesBeforeTokenEdit = saveCount;
 		fake.settings.eudicToken = 'saved-test-token';
 		tab.categoriesLoaded = true; // Render the privacy notice without a network request.
 		selectTab('生词本同步');
@@ -100,13 +121,13 @@ async function run() {
 		const refreshed = fixture.querySelector('input[type="password"]');
 		check(refreshed.value === 'unsaved-test-token', 'Category refresh discarded an unverified token');
 		check(refreshed.ownerDocument.activeElement === refreshed && refreshed.selectionStart === 3 && refreshed.selectionEnd === 7, 'Refresh lost token focus or selection');
-		check(fake.settings.eudicToken === '' && saveCount === 0, 'Unverified token was persisted');
+		check(fake.settings.eudicToken === '' && saveCount === savesBeforeTokenEdit, 'Unverified token was persisted');
 		selectTab('阅读');
 		const toggle = fixture.querySelector('.checkbox-container');
 		const oldValue = fake.settings.autoLinkFirstOnly;
 		toggle.click();
 		await settle();
-		check(fake.settings.autoLinkFirstOnly !== oldValue && saveCount === 1, 'Setting change did not reach persistence callback');
+		check(fake.settings.autoLinkFirstOnly !== oldValue && saveCount === savesBeforeTokenEdit + 1, 'Setting change did not reach persistence callback');
 		tab.hide();
 		const hidden = fixture.innerHTML;
 		tab.refresh();

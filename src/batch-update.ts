@@ -1,3 +1,5 @@
+import {wordKey} from './word-shard-format';
+import {isShardFile, scanShardWords, withWordStorage, WordShardStore, type ShardEdit} from './word-shard-store';
 import { App, TFile, TFolder } from 'obsidian';
 import { LexiBridgeSettings } from './settings';
 import { DictEntry } from './types';
@@ -43,7 +45,13 @@ export class BatchUpdateService {
 		this.isRunning = true;
 		this.shouldStop = false;
 
-		const stats = await this.scanFiles();
+		let stats: BatchUpdateStats;
+		try {
+			stats = await this.scanFiles();
+		} catch (error) {
+			this.isRunning = false;
+			throw error;
+		}
 
 		return new Promise((resolve) => {
 			const modal = new BatchUpdateModal(
@@ -51,7 +59,11 @@ export class BatchUpdateService {
 				stats,
 				getBatchWritePreview(this.settings),
 				() => {
-					void this.executeBatchUpdate(stats.pending, resolve);
+					void this.executeBatchUpdate(stats.pending, resolve).catch((error: unknown) => {
+						this.isRunning = false;
+						console.error('[LexiBridge] 批量更新失败', error);
+						resolve({total: stats.total, updated: 0, skipped: 0, failed: stats.pending});
+					});
 				},
 				() => {
 					this.isRunning = false;
@@ -74,6 +86,7 @@ export class BatchUpdateService {
 		}
 
 		for (const child of getMarkdownFilesRecursively(folder)) {
+			if (isShardFile(this.app, child)) continue;
 				try {
 					const content = await this.app.vault.read(child);
 					const fm = parseFrontmatter(content);
@@ -91,6 +104,12 @@ export class BatchUpdateService {
 				}
 		}
 
+		for (const {entry} of await scanShardWords(this.app, folderPath)) {
+			stats.total++;
+			const status = getBatchFileStatus(entry.markdown, parseFrontmatter(entry.markdown));
+			if (status === 'updated') stats.updated++;
+			else if (status === 'pending') stats.pending++;
+		}
 		return stats;
 	}
 
@@ -99,7 +118,9 @@ export class BatchUpdateService {
 		onComplete: (result: BatchUpdateResult) => void
 	): Promise<void> {
 		const filesNeedingUpdate = await this.findFilesNeedingUpdate();
-		const total = filesNeedingUpdate.length;
+		const shardRecords = (await scanShardWords(this.app, this.settings.folderPath)).filter(({entry}) =>
+			getBatchFileStatus(entry.markdown, parseFrontmatter(entry.markdown)) === 'pending');
+		const total = filesNeedingUpdate.length + shardRecords.length;
 		const result: BatchUpdateResult = { total, updated: 0, skipped: 0, failed: 0 };
 
 		this.progressNotice = new ProgressNoticeWidget(
@@ -143,6 +164,35 @@ export class BatchUpdateService {
 
 			}
 
+			const edits: ShardEdit[] = [];
+			for (const record of shardRecords) {
+				if (this.shouldStop || this.progressNotice?.isAbortedByUser()) break;
+				const word = record.entry.word;
+				this.progressNotice?.update(++current, total, word);
+				try {
+					const generated = await this.generateUpdate(word, 'ecdict', false);
+					if (generated === null) result.skipped++;
+					else edits.push(this.createShardEdit(record, generated));
+				} catch (error) {
+					console.error(`[LexiBridge] Failed "${word}":`, error);
+					result.failed++;
+				}
+			}
+			if (edits.length) {
+				try {
+					await new WordShardStore(this.app, this.settings.folderPath).edit(edits);
+					result.updated += edits.length;
+				} catch (error) {
+					console.error('[LexiBridge] 批量写入分片失败', error);
+					result.failed += edits.length;
+				}
+			}
+			if (this.shouldStop || this.progressNotice?.isAbortedByUser()) {
+				this.progressNotice?.setAborted(result.updated);
+				onComplete(result);
+				return;
+			}
+
 			this.progressNotice?.setComplete({ uploaded: result.updated, downloaded: 0, deletedFromCloud: 0, trashedLocally: 0, failed: result.failed, skipped: result.skipped });
 			console.debug(`[LexiBridge] Complete. Updated: ${result.updated}, Failed: ${result.failed}`);
 		} catch (error) {
@@ -179,32 +229,33 @@ export class BatchUpdateService {
 			return false;
 		}
 
-		const lookupResult = source === 'ecdict'
-			? await this.dictionaryService.lookupLocal(getLemma(word.toLowerCase().trim()))
-			: await this.dictionaryService.lookupOnline(getLemma(word.toLowerCase().trim()));
-		if (!lookupResult) {
-			return false;
-		}
-		const {entry} = lookupResult;
+		const generated = await this.generateUpdate(word, source, showPreview);
+		if (generated === null) return false;
+		await withWordStorage(this.app, () => this.app.vault.process(file, currentContent =>
+			MarkdownGenerator.mergeWithExisting(currentContent, generated, this.settings.protectedHeadings)));
+		return true;
+	}
 
-		const generatedContent = MarkdownGenerator.generate(word, entry, {
-			dictSource: lookupResult.source,
+	private async generateUpdate(word: string, source: DictionaryProviderId, showPreview: boolean): Promise<string | null> {
+		const lemma = getLemma(word.toLowerCase().trim());
+		const lookup = source === 'ecdict'
+			? await this.dictionaryService.lookupLocal(lemma)
+			: await this.dictionaryService.lookupOnline(lemma);
+		if (!lookup || (showPreview && !await this.confirmGeneratedContent(word, lookup.entry, lookup.source))) return null;
+		return MarkdownGenerator.generate(word, lookup.entry, {
+			dictSource: lookup.source,
 			frontmatterTemplate: this.settings.frontmatterTemplate,
 			bodyTemplate: this.settings.bodyTemplate,
 			includeExamProperties: this.settings.includeExamProperties,
 			includePosProperties: this.settings.includePosProperties,
 		});
+	}
 
-		if (showPreview && !await this.confirmGeneratedContent(word, entry, lookupResult.source)) {
-			return false;
-		}
-
-		await this.app.vault.process(file, currentContent => MarkdownGenerator.mergeWithExisting(
-			currentContent,
-			generatedContent,
-			this.settings.protectedHeadings
-		));
-		return true;
+	private createShardEdit(record: Awaited<ReturnType<typeof scanShardWords>>[number], generated: string): ShardEdit {
+		return {path: record.path, word: record.entry.word, update: current => {
+			if (current === undefined) throw new Error(`词条已移除：${record.entry.word}`);
+			return MarkdownGenerator.mergeWithExisting(current, generated, this.settings.protectedHeadings);
+		}};
 	}
 
 	private async confirmGeneratedContent(word: string, entry: DictEntry, source: DictionaryProviderId): Promise<boolean> {
@@ -242,6 +293,7 @@ export class BatchUpdateService {
 		const files: TFile[] = [];
 
 		for (const child of getMarkdownFilesRecursively(folder)) {
+			if (isShardFile(this.app, child)) continue;
 				try {
 					const content = await this.app.vault.read(child);
 					const fm = parseFrontmatter(content);
@@ -275,6 +327,7 @@ export class BatchUpdateService {
 				const folder = this.app.vault.getAbstractFileByPath(folderPath);
 				if (folder instanceof TFolder) {
 					for (const child of getMarkdownFilesRecursively(folder)) {
+			if (isShardFile(this.app, child)) continue;
 							const cache = this.app.metadataCache.getFileCache(child);
 							const fmWord = cache?.frontmatter?.word as string | undefined;
 							if (fmWord && fmWord.toLowerCase() === word.toLowerCase()) {
@@ -286,8 +339,12 @@ export class BatchUpdateService {
 			}
 
 			if (!file) {
-				console.debug(`[LexiBridge] File not found for word: ${word}`);
-				return false;
+				const record = (await scanShardWords(this.app, folderPath)).find(item => wordKey(item.entry.word) === wordKey(word));
+				if (!record) return false;
+				const generated = await this.generateUpdate(record.entry.word, source, true);
+				if (generated === null) return false;
+				await new WordShardStore(this.app, this.settings.folderPath).edit([this.createShardEdit(record, generated)]);
+				return true;
 			}
 
 			return await this.updateFileSafely(file, true, source);

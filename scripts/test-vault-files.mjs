@@ -15,6 +15,8 @@ const obsidianShim = {
 		build.onLoad({ filter: /.*/, namespace: 'obsidian-shim' }, () => ({
 			loader: 'js',
 			contents: `
+				export function parseYaml() { return {}; }
+				export function stringifyYaml(value) { return JSON.stringify(value); }
 				export class TFile {
 					constructor(path) {
 						this.path = path;

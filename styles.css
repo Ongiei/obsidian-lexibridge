@@ -1519,3 +1519,11 @@
 		max-block-size: 38vh;
 	}
 }
+
+.lexibridge-card-preview {
+	width: 100%;
+	height: min(50vh, 440px);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	margin-bottom: var(--size-4-2);
+}

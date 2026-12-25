@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-lexibridge",
-	"version": "0.3.22",
+	"version": "0.4.0",
 	"description": "Local-first dictionary toolkit with offline definitions, online enrichment, and wordbook sync.",
 	"main": "main.js",
 	"type": "module",

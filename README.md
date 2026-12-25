@@ -46,6 +46,20 @@ Automatic linking previews every proposed change before writing. Links use the s
 
 Virtual links do not modify Markdown and inherit the surrounding text color. They are rendered only in the foreground Obsidian window and only inside the note body in Reading view or Live Preview; Markdown-rendered TOC/outline side panels and background windows are excluded. A short hover delay prevents previews from opening while the pointer merely passes over a word. Their click action is configurable, and the compact preview can still open the note or convert all matching occurrences in the current document to real short WikiLinks so backlinks remain useful even if LexiBridge is later disabled.
 
+### Storage formats and migration
+
+Under **LexiBridge → Vocabulary notes**, choose **One note per word** or **Shards by first letter**. Shards are stored directly in the configured vocabulary folder and use names such as `a.md`, `a-2.md`, and `other.md`. A shard accepts up to 200 entries or 256 KiB of new content. Existing entries keep their location when edited. New imports write each changed shard once per batch.
+
+Use **Merge into shards** or **Split into individual notes** to convert existing records. The migration retains note properties and handwritten text, updates supported incoming links, and moves the old files to the trash after the replacement files are written. Complex links such as relative links inside migrated files, whole-shard links, or references to subsections can stop a conversion. Resolve the reported reference before retrying. Run conversion on one device and let Obsidian Sync catch up before editing the vocabulary from another device.
+
+Under **Reading**, choose **LexiBridge** or **Note Definitions** as the reading provider. The latter turns off LexiBridge's inline markers, hover previews, automatic linking commands, and automatic link insertion. Dictionary lookup, vocabulary writes, Eudic and Anki remain available. Install and enable Note Definitions separately, then register the vocabulary folder in its settings. Existing individual notes without a `def-type` property can use the Note Definitions **Atomic** default. Shards explicitly declare `def-type: consolidated`. Disable Note Definitions in Community plugins when returning to LexiBridge. [Note Definitions](https://github.com/dominiclet/obsidian-note-definitions#definition-rules)
+
+Upgrade existing shards under **Vocabulary notes** to remove encoded comments from the body. Shared templates and per-word overrides live in the YAML header. Root-level shards upgrade in place. Aliases are written under each heading in Note Definitions format and resolve to that entry. Per-word properties are preserved for reverse migration and visible in the LexiBridge preview. Obsidian Properties and Bases still operate at the file level.
+
+### Obsidian Sync
+
+The LexiBridge sync tab displays the vocabulary folder and links to the official exclusion controls. To keep the rest of the vault syncing, add only that folder under **Obsidian Settings → Sync → Excluded folders → Manage**. Configure it on each device. New changes in the excluded folder stay local to that device through Obsidian Sync, and previously uploaded files remain in the remote vault. [Obsidian Sync settings](https://help.obsidian.md/sync/settings)
+
 ## Eudic wordbook synchronization
 
 Eudic is an optional wordbook connector, not a general definition source. After an official Open API token is configured, each selected remote wordbook maps to a separate subfolder inside the vocabulary-note folder. The same word may belong to more than one wordbook.
@@ -56,13 +70,15 @@ Deletion, a missing synchronization baseline, or substantial divergence after a 
 
 - **Preserve both sides** restores missing items and performs no deletion.
 - **Local wins** uploads local data and removes remote items that are absent locally.
-- **Cloud wins** downloads remote data and moves unmatched local files to the Obsidian trash.
+- **Cloud wins** downloads remote data and removes unmatched local entries. Individual notes move to the Obsidian trash, and removed shard entries are recoverable from LexiBridge’s sync history.
 
 Destructive plans remain subject to the configured deletion limit. LexiBridge stores a bounded synchronization history and can restore recorded local deletions. Successful checkpoints are saved during long operations, so interrupted synchronization can continue later.
 
 ## Anki export
 
 Anki is an optional one-way export target. Obsidian remains the source of card content; Anki owns review scheduling, history, suspension state, and optional AnkiWeb synchronization.
+
+Use **Anki → Preview card** to inspect both sides using local vocabulary and the current templates and CSS. This preview works offline and omits scripts, external resources and Anki-specific filters.
 
 LexiBridge creates or updates the `LexiBridge Vocabulary` note type and identifies managed notes through a stable `LexiBridgeId` field. Updates use AnkiConnect field updates instead of deleting and recreating notes, preserving note IDs, card IDs, and review history. Card front, back, and CSS templates are editable in settings.
 

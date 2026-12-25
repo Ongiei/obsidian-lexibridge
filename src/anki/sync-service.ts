@@ -92,8 +92,7 @@ export class AnkiSyncService {
 		if (!file.path.startsWith(`${settings.folderPath}/`) && file.path !== settings.folderPath) {
 			throw new Error(`当前文件不在单词笔记文件夹 ${settings.folderPath} 中。`);
 		}
-		const snapshot = await this.repository.readPath(file.path);
-		return this.createPreview(snapshot ? [snapshot] : []);
+		return this.createPreview(await this.repository.readPath(file.path));
 	}
 
 	async executeCurrentFile(file: TFile, onProgress?: (message: string) => void): Promise<AnkiExecutionResult> {

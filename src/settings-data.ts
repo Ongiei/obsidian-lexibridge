@@ -59,6 +59,8 @@ export function normalizeSettings(loaded: unknown): LexiBridgeSettings {
 			.filter(Boolean))]
 		: [];
 	settings.autoLinkSkipWordFolder = settings.autoLinkSkipWordFolder !== false;
+	settings.wordStorageMode = settings.wordStorageMode === 'sharded' ? 'sharded' : 'individual';
+	settings.readingProvider = settings.readingProvider === 'note-definitions' ? 'note-definitions' : 'lexibridge';
 	settings.virtualLinksEnabled = settings.virtualLinksEnabled === true;
 	if (settings.virtualLinkClickAction !== 'open-note'
 		&& settings.virtualLinkClickAction !== 'convert-link'

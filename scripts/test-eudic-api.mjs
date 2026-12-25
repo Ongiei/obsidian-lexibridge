@@ -18,6 +18,12 @@ await esbuild.build({
 				await service.addWords('category-a', ['hello']);
 				await service.deleteWords('category-a', ['hello']);
 				await service.renameCategory('category-a', 'Renamed');
+				for (const data of [{}, {data: [null]}, {data: [{word: ' '}]}, {data: [], total: 1}]) {
+					globalThis.invalid = data;
+					let stopped = false;
+					try { await service.getWords('category-a'); } catch { stopped = true; }
+					if (!stopped) throw new Error('invalid response accepted');
+				}
 				return globalThis.requests;
 			}
 		`,
@@ -38,6 +44,7 @@ await esbuild.build({
 				contents: `
 					globalThis.requests = [];
 					export async function requestUrl(options) {
+						if (globalThis.invalid) return {status: 200, json: globalThis.invalid};
 						globalThis.requests.push(options);
 						return {status: options.method === 'DELETE' ? 204 : 200, json: {data: [], message: 'ok'}, text: ''};
 					}

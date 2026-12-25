@@ -1,3 +1,6 @@
+import { openCardPreview } from './anki/card-preview';
+import {WordStorageMigration, type WordMigrationMode} from './word-storage-migration';
+import {isShardFile, withWordStorage} from './word-shard-store';
 import {Editor, MarkdownPostProcessorContext, MarkdownView, Notice, Plugin, TFile, WorkspaceLeaf} from 'obsidian';
 import {LexiBridgeSettings, LexiBridgeSettingTab} from "./settings";
 import {DictionaryView} from "./view";
@@ -62,6 +65,8 @@ export default class LexiBridgePlugin extends Plugin {
 	private syncTimerRegistered: boolean = false;
 	private startupSyncTimeout: number | null = null;
 	private syncRequestInProgress = false;
+	private storageMigrationInProgress = false;
+	private shardRefreshTimer: number | undefined;
 	private lastSyncAlignmentNoticeAt = 0;
 	private syncRibbonIcon: HTMLElement | null = null;
 	private batchRibbonIcon: HTMLElement | null = null;
@@ -94,6 +99,7 @@ export default class LexiBridgePlugin extends Plugin {
 
 		this.app.workspace.onLayoutReady(() => {
 			this.registerEventHandlers();
+			this.scheduleShardIndexRefresh();
 			this.initSyncServices();
 		});
 	}
@@ -110,6 +116,7 @@ export default class LexiBridgePlugin extends Plugin {
 		if (activePopover) {
 			activePopover.remove();
 		}
+		window.clearTimeout(this.shardRefreshTimer);
 		this.clearSyncTimer();
 		this.clearStartupSyncTimeout();
 	}
@@ -145,6 +152,7 @@ export default class LexiBridgePlugin extends Plugin {
 		this.initDictionaryServices();
 		this.ankiSyncService = null;
 		this.autoLinkService = new AutoLinkService(this.app, this.settings);
+		this.scheduleShardIndexRefresh();
 		this.batchUpdateService = new BatchUpdateService(this.app, this.settings, this.ensureDictionaryService());
 		this.initEudicServices();
 		this.updateRibbonIcons();
@@ -215,6 +223,7 @@ export default class LexiBridgePlugin extends Plugin {
 			void this.performBatchUpdate();
 		});
 
+		if (this.settings.readingProvider === 'note-definitions') return;
 		this.autoLinkRibbonIcon = this.addRibbonIcon('link', '自动链接当前文档', () => {
 			const view = this.app.workspace.getActiveViewOfType(MarkdownView);
 			if (view) {
@@ -226,22 +235,39 @@ export default class LexiBridgePlugin extends Plugin {
 		});
 	}
 
+	private scheduleShardIndexRefresh(): void {
+		window.clearTimeout(this.shardRefreshTimer);
+		this.shardRefreshTimer = window.setTimeout(() => {
+			void this.ensureAutoLinkService().refreshShardIndex().then(() => this.refreshVirtualLinks()).catch((error: unknown) => {
+				console.warn('[LexiBridge] 词库分片索引失败', error);
+			});
+		}, 150);
+	}
+
 	private registerEventHandlers(): void {
+		this.registerEvent(this.app.metadataCache.on('changed', file => {
+			if (this.isWordNotePath(file.path) && isShardFile(this.app, file)) this.scheduleShardIndexRefresh();
+		}));
 		this.registerEvent(this.app.vault.on('create', file => {
 			if (file instanceof TFile && this.isWordNotePath(file.path)) {
 				this.autoLinkService?.invalidateCache();
-				void this.syncService?.handleFileCreated(file);
+				if (isShardFile(this.app, file)) this.scheduleShardIndexRefresh();
+				if (!this.storageMigrationInProgress) void this.syncService?.handleFileCreated(file);
 			}
 		}));
 		this.registerEvent(this.app.vault.on('modify', file => {
 			if (file instanceof TFile && this.isWordNotePath(file.path)) {
+				if (isShardFile(this.app, file)) this.scheduleShardIndexRefresh();
 				void this.syncService?.handleFileModified(file);
 			}
 		}));
 		this.registerEvent(
 			this.app.vault.on('delete', (file) => {
 				if (file instanceof TFile && file.extension === 'md') {
-					if (this.isWordNotePath(file.path)) this.autoLinkService?.invalidateCache();
+					if (this.isWordNotePath(file.path)) {
+						this.autoLinkService?.invalidateCache();
+						if (isShardFile(this.app, file)) this.scheduleShardIndexRefresh();
+					}
 					void this.handleFileDeleted(file);
 				}
 			})
@@ -250,13 +276,14 @@ export default class LexiBridgePlugin extends Plugin {
 			if (file instanceof TFile && (this.isWordNotePath(file.path) || this.isWordNotePath(oldPath))) {
 				this.autoLinkService?.invalidateCache();
 			}
+			if (this.isWordNotePath(file.path) || this.isWordNotePath(oldPath)) this.scheduleShardIndexRefresh();
 			void this.syncService?.handleFileRenamed(file, oldPath);
 		}));
 	}
 
 	private registerVirtualLinks(): void {
 		this.registerMarkdownPostProcessor((element, context) => {
-			if (!this.settings.virtualLinksEnabled
+			if (this.settings.readingProvider === 'note-definitions' || !this.settings.virtualLinksEnabled
 				|| !context.sourcePath
 				|| !this.isReadingViewVirtualLinkElement(element)
 				|| (this.settings.autoLinkSkipWordFolder && this.isWordNotePath(context.sourcePath))) return;
@@ -267,6 +294,10 @@ export default class LexiBridgePlugin extends Plugin {
 	}
 
 	refreshVirtualLinks(): void {
+		if (this.settings.readingProvider === 'note-definitions' || !this.settings.virtualLinksEnabled) {
+			this.virtualLinkHover.cancel();
+			this.virtualLinkPopover?.close();
+		}
 		for (const leaf of this.app.workspace.getLeavesOfType('markdown')) {
 			if (!(leaf.view instanceof MarkdownView)) continue;
 			if (leaf.view.getMode() === 'preview') leaf.view.previewMode.rerender(true);
@@ -466,6 +497,7 @@ export default class LexiBridgePlugin extends Plugin {
 	}
 
 	private async updateWordFromProtocol(word: string, source: DictionaryProviderId): Promise<void> {
+		if (this.storageMigrationInProgress) return;
 		const success = await this.ensureBatchUpdateService().updateSingleWord(word, source);
 		if (success) {
 			new Notice(source === 'ecdict' ? `已从 ECDICT 更新 "${word}"` : `已使用有道增强 "${word}"`);
@@ -535,7 +567,7 @@ export default class LexiBridgePlugin extends Plugin {
 			}
 			return;
 		}
-		if (this.syncRequestInProgress) {
+		if (this.syncRequestInProgress || this.storageMigrationInProgress) {
 			if (!isAutoSync) new Notice('同步正在进行中，请稍后再试');
 			return;
 		}
@@ -656,6 +688,7 @@ export default class LexiBridgePlugin extends Plugin {
 	}
 
 	async performBatchUpdate(): Promise<void> {
+		if (this.storageMigrationInProgress) return;
 		const status = await this.ecdictManager.getStatus();
 		if (!status.installed || !status.valid) {
 			new Notice('请先在设置中下载并安装 ECDICT 本地词典');
@@ -763,8 +796,9 @@ export default class LexiBridgePlugin extends Plugin {
 	}
 
 	async autoLinkDocument(editor: Editor, scope: 'document' | 'section' | 'selection' = 'document'): Promise<void> {
+		if (this.settings.readingProvider === 'note-definitions') return;
 		const service = this.ensureAutoLinkService();
-		service.invalidateCache();
+		await service.refreshShardIndex();
 		const activeFile = this.app.workspace.getActiveFile();
 		if (activeFile && this.settings.autoLinkSkipWordFolder && this.isWordNotePath(activeFile.path)) {
 			new Notice('当前文件位于单词笔记文件夹，已按设置跳过。');
@@ -800,6 +834,7 @@ export default class LexiBridgePlugin extends Plugin {
 	}
 
 	private async convertVirtualLinksToRealLinks(sourcePath: string, target: string): Promise<void> {
+		if (this.settings.readingProvider === 'note-definitions') return;
 		const file = this.app.vault.getAbstractFileByPath(sourcePath);
 		if (!(file instanceof TFile)) {
 			new Notice('无法定位虚拟链接所在的文档。');
@@ -811,7 +846,7 @@ export default class LexiBridgePlugin extends Plugin {
 		}
 
 		const service = this.ensureAutoLinkService();
-		service.invalidateCache();
+		await service.refreshShardIndex();
 		const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
 		const editor = activeView?.file?.path === file.path ? activeView.editor : undefined;
 		const content = editor ? editor.getValue() : await this.app.vault.cachedRead(file);
@@ -848,8 +883,9 @@ export default class LexiBridgePlugin extends Plugin {
 	}
 
 	async inspectAndRemoveWordLinks(editor: Editor): Promise<void> {
+		if (this.settings.readingProvider === 'note-definitions') return;
 		const service = this.ensureAutoLinkService();
-		service.invalidateCache();
+		await service.refreshShardIndex();
 		const plan = service.createCleanupPlan(editor.getValue());
 		if (plan.occurrences.length === 0) {
 			new Notice('当前文档没有指向单词文件夹的真实链接。');
@@ -870,8 +906,9 @@ export default class LexiBridgePlugin extends Plugin {
 	}
 
 	async discoverMissingWords(editor: Editor): Promise<void> {
+		if (this.settings.readingProvider === 'note-definitions') return;
 		const service = this.ensureAutoLinkService();
-		service.invalidateCache();
+		await service.refreshShardIndex();
 		const candidates = service.findMissingCandidates(editor.getValue());
 		if (candidates.length === 0) {
 			new Notice('当前文档没有发现未建词条。');
@@ -926,7 +963,7 @@ export default class LexiBridgePlugin extends Plugin {
 	}
 
 	private async handleFileDeleted(file: TFile): Promise<void> {
-		if (!this.syncService) return;
+		if (!this.syncService || this.storageMigrationInProgress) return;
 		await this.syncService.handleFileDeleted(file);
 	}
 
@@ -936,6 +973,45 @@ export default class LexiBridgePlugin extends Plugin {
 		if (!loaded || typeof loaded !== 'object' || !(loaded as { anki?: { ankiSourceId?: unknown } }).anki?.ankiSourceId) {
 			await this.saveSettings();
 		}
+	}
+
+	previewLocalCard(): Promise<void> {
+		return openCardPreview(this);
+	}
+
+	requestStorageMigration(mode: WordMigrationMode, onComplete: () => void): void {
+		if (this.storageMigrationInProgress || this.syncRequestInProgress || this.batchUpdateService?.isInProgress()) {
+			new Notice('请等待当前词库迁移或欧路同步完成。');
+			return;
+		}
+		const migration = new WordStorageMigration(this.app, this.settings.folderPath, mode);
+		const sources = migration.listSources();
+		if (!sources.length) {
+			new Notice('当前词库中没有可转换的文件。');
+			return;
+		}
+		const label = mode === 'relocate' ? '升级分片格式' : mode === 'sharded' ? '按首字母分片' : '每词独立笔记';
+		new ConfirmModal(this.app,
+			mode === 'relocate'
+				? `升级 ${sources.length} 个旧分片？词库目录内的分片将原地更新。旧子目录的分片会合并到词库目录，迁移完成后原文件移入废纸篓。`
+				: `将 ${sources.length} 个来源文件转换为「${label}」？验证后会将旧文件送入废纸篓，并改写可迁移的链接。请等其他设备的 Sync 完成后再转换。`,
+			() => {
+				if (this.storageMigrationInProgress || this.syncRequestInProgress || this.batchUpdateService?.isInProgress()) return;
+				this.storageMigrationInProgress = true;
+				void withWordStorage(this.app, async () => {
+					const converted = await migration.migrate(sources);
+					if (mode !== 'relocate') this.settings.wordStorageMode = mode;
+					await this.saveSettings();
+					new Notice(`已转换 ${converted} 个词条。`);
+				}).catch((error: unknown) => {
+					new Notice(`迁移中止：${error instanceof Error ? error.message : String(error)}`, 12000);
+				}).finally(() => {
+					this.storageMigrationInProgress = false;
+					this.ensureAutoLinkService().invalidateCache();
+					this.scheduleShardIndexRefresh();
+					onComplete();
+				});
+			}).open();
 	}
 
 	async saveSettings(): Promise<void> {
@@ -1008,6 +1084,7 @@ export default class LexiBridgePlugin extends Plugin {
 	}
 
 	async searchAndGenerateNote(searchWord: string, editor?: Editor): Promise<void> {
+		if (this.storageMigrationInProgress) return;
 		await this.ensureWordNoteService().searchAndGenerateNote(searchWord, editor);
 	}
 

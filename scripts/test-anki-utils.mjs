@@ -26,6 +26,7 @@ const obsidianShim = {
 					}
 					return result;
 				}
+				export function stringifyYaml(value) { return JSON.stringify(value); }
 				export class TFile {
 					constructor(path) {
 						this.path = path;

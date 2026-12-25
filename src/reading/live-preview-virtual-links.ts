@@ -56,7 +56,7 @@ export function createLivePreviewVirtualLinks(plugin: LexiBridgePlugin) {
 
 function buildDecorations(view: EditorView, plugin: LexiBridgePlugin): DecorationSet {
 	const builder = new RangeSetBuilder<Decoration>();
-	if (!plugin.settings.virtualLinksEnabled
+	if (plugin.settings.readingProvider === 'note-definitions' || !plugin.settings.virtualLinksEnabled
 		|| !plugin.isVirtualLinkDocumentActive(view.dom.ownerDocument)
 		|| !view.state.field(editorLivePreviewField, false)) return builder.finish();
 	const sourceFile = view.state.field(editorInfoField, false)?.file;

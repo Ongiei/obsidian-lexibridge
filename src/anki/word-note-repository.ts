@@ -1,3 +1,5 @@
+import {shardLink} from '../word-shard-format';
+import {isShardContent, readShard} from '../word-shard-store';
 import { App, parseYaml, TFile, TFolder } from 'obsidian';
 import { LexiBridgeSettings } from '../settings';
 import { getMarkdownFilesRecursively } from '../utils/vault-files';
@@ -38,36 +40,39 @@ export class WordNoteRepository {
 
 		const files = getMarkdownFilesRecursively(root);
 		const snapshots: WordNoteSnapshot[] = [];
-		for (const file of files) {
-			const snapshot = await this.readFile(file);
-			if (snapshot) snapshots.push(snapshot);
-		}
+		for (const file of files) snapshots.push(...await this.readFile(file));
 		return snapshots;
 	}
 
-	async readPath(filePath: string): Promise<WordNoteSnapshot | null> {
+	async readPath(filePath: string): Promise<WordNoteSnapshot[]> {
 		const file = this.app.vault.getAbstractFileByPath(filePath);
 		if (!(file instanceof TFile) || file.extension !== 'md') {
-			return null;
+			return [];
 		}
 		return this.readFile(file);
 	}
 
-	private async readFile(file: TFile): Promise<WordNoteSnapshot | null> {
+	private async readFile(file: TFile): Promise<WordNoteSnapshot[]> {
 		const content = await this.app.vault.read(file);
-		const parsed = splitMarkdown(content);
-		const canonicalWord = stringValue(parsed.frontmatter.word) || file.basename;
-		const word = canonicalWord.trim();
-		if (!word) return null;
+		if (isShardContent(content)) {
+			return readShard(content).map(entry => this.snapshot(
+				file, entry.markdown, entry.word, shardLink(file.path, entry.word), entry.aliases
+			));
+		}
+		const word = (stringValue(splitMarkdown(content).frontmatter.word) || file.basename).trim();
+		return word ? [this.snapshot(file, content, word, file.path)] : [];
+	}
 
+	private snapshot(file: TFile, content: string, word: string, path: string, aliases?: string[]): WordNoteSnapshot {
+		const parsed = splitMarkdown(content);
 		const exportBody = stripEudicSyncCallout(parsed.body);
 		const sections = scanHeadingSections(exportBody);
 		const protectedSelectors = this.getSettings().protectedHeadings.map(parseHeadingSelector).filter(selector => selector.title);
 
 		return {
-			filePath: file.path,
+			filePath: path,
 			word,
-			aliases: stringArray(parsed.frontmatter.aliases),
+			aliases: aliases ?? stringArray(parsed.frontmatter.aliases),
 			dictSource: stringValue(parsed.frontmatter.dict_source),
 			tags: stringArray(parsed.frontmatter.tags),
 			phoneticsMarkdown: collectSections(exportBody, sections, DEFAULT_SECTION_TITLES.phonetics),
@@ -75,7 +80,7 @@ export class WordNoteRepository {
 			examplesMarkdown: collectSections(exportBody, sections, DEFAULT_SECTION_TITLES.examples),
 			formsMarkdown: collectSections(exportBody, sections, DEFAULT_SECTION_TITLES.forms),
 			protectedMarkdown: collectProtectedSections(exportBody, sections, protectedSelectors),
-			sourceMarkdown: createObsidianOpenLink(this.app.vault.getName(), file.path, word),
+			sourceMarkdown: createObsidianOpenLink(this.app.vault.getName(), path, word),
 			modifiedTime: file.stat.mtime,
 		};
 	}
@@ -185,6 +190,8 @@ function stringArray(value: unknown): string[] {
 }
 
 function createObsidianOpenLink(vaultName: string, filePath: string, label: string): string {
-	const href = `obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(filePath)}`;
+	const separator = filePath.indexOf('#');
+	const path = separator >= 0 ? `${filePath.slice(0, separator)}.md${filePath.slice(separator)}` : filePath;
+	const href = `obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(path)}`;
 	return `[${label}](${href})`;
 }

@@ -13,7 +13,7 @@ const obsidianShim = {
 	setup(build) {
 		build.onResolve({filter: /^obsidian$/}, () => ({path: 'obsidian-shim', namespace: 'obsidian-shim'}));
 		build.onLoad({filter: /.*/, namespace: 'obsidian-shim'}, () => ({
-			loader: 'js',
+			loader: 'js', resolveDir: process.cwd(),
 			contents: `
 				export class TAbstractFile {}
 				export class TFile extends TAbstractFile {
@@ -26,8 +26,7 @@ const obsidianShim = {
 					constructor() { this.messageEl = {empty() {}, createSpan() {}, createEl() { return {addEventListener() {}}; }}; }
 					hide() {}
 				}
-				export function parseYaml() { return {}; }
-				export function stringifyYaml(value) { return JSON.stringify(value) + '\\n'; }
+				export {load as parseYaml, dump as stringifyYaml} from 'js-yaml';
 				export async function requestUrl() { throw new Error('Unexpected request'); }
 			`,
 		}));
@@ -39,6 +38,8 @@ await esbuild.build({
 		contents: `
 			import {TFile, TFolder} from 'obsidian';
 			import {SyncService} from './src/sync.ts';
+			import {parseShard, serializeShard} from './src/word-shard-format.ts';
+			import {WordShardStore} from './src/word-shard-store.ts';
 			globalThis.window = globalThis;
 
 			const settings = {
@@ -58,7 +59,8 @@ await esbuild.build({
 					if (nodes.has(path)) return nodes.get(path);
 					const folder = new TFolder(path, []);
 					nodes.set(path, folder);
-					const parent = nodes.get(path.split('/').slice(0, -1).join('/'));
+					const parentPath = path.split('/').slice(0, -1).join('/');
+						const parent = parentPath ? ensureFolder(parentPath) : null;
 					if (parent) parent.children.push(folder);
 					return folder;
 				}
@@ -81,6 +83,7 @@ await esbuild.build({
 							const file = new TFile(path); nodes.set(path, file); contents.set(path, content); parent.children.push(file); return file;
 						},
 						read: async file => contents.get(file.path) || '',
+								cachedRead: async file => contents.get(file.path) || '',
 							process: async (file, fn) => { mutations.push(['process', file.path]); contents.set(file.path, fn(contents.get(file.path) || '')); },
 					},
 					metadataCache: {getFileCache: file => ({frontmatter: {word: file.basename}})},
@@ -90,6 +93,64 @@ await esbuild.build({
 					},
 				};
 			}
+
+			export async function runSharded() {
+					const app = createApp();
+					const other = createApp({'LexiBridge/private.md': '# private'});
+					other.metadataCache.getFileCache = () => ({frontmatter: {word: 'private', eudic_lists: ['Beta']}});
+					const onlyAlpha = {getCategories: async () => [{id: 'a', name: 'Alpha'}], getWords: async () => []};
+					const isolated = await new SyncService(other, {...settings, syncCategoryIds: ['a']}, onlyAlpha, async () => ({}), async () => {}).dryRun();
+					if (isolated.errors.length || isolated.operations.length || isolated.localPreparations.some(item => item.type === 'move_file')) throw Error('Unselected category leaked');
+					const missing = await new SyncService(other, settings, onlyAlpha, async () => ({}), async () => {}).dryRun();
+					if (!missing.errors.length || missing.operations.length) throw Error('Partial category list accepted');
+					const damaged = createApp();
+					damaged.vault.read = async () => 'truncated';
+					let blocked = false;
+					try {
+						await new WordShardStore(damaged, 'LexiBridge').apply([{word: 'word', path: 'LexiBridge/word.md', update: () => '# word'}], undefined, true);
+					} catch (error) { blocked = error.message.includes('回读失败'); }
+					if (!blocked) throw Error('Failed shard readback ignored');
+					const words = [...Array.from({length: 201}, (_, index) => 'apple-' + index), 'Beacon', '2fa'];
+					let stored = {};
+					const service = new SyncService(app, {...settings, wordStorageMode: 'sharded', syncCategoryIds: ['a']}, {
+						getCategories: async () => [{id: 'a', name: 'Alpha'}],
+						getWords: async (_id, _language, page, size) => words.slice(page * size, (page + 1) * size).map(word => ({word, exp: 'definition'})),
+						addWords: async () => { throw new Error('Unexpected cloud upload'); },
+					}, async () => stored, async data => { stored = data; });
+					const applied = await service.executeSync(await service.dryRun());
+					const created = app.mutations.filter(item => item[0] === 'create').map(item => item[1].split('/').pop());
+					const countBefore = app.mutations.length;
+					const noChange = await service.executeSync(await service.dryRun());
+					const writesOnRepeat = app.mutations.length - countBefore;
+					words.splice(words.indexOf('apple-0'), 1);
+					const deleted = await service.executeSync(service.createAlignmentPlan(await service.dryRun(), 'cloud-wins'));
+					const restored = await service.undoLastDeletion();
+					const shard = app.nodes.get('LexiBridge/a.md');
+					const shardWords = parseShard(await app.vault.cachedRead(shard), word => word + '.md').map(entry => entry.word);
+					const process = app.vault.process;
+					app.vault.process = async (file, callback) => {
+						app.contents.set(file.path, app.contents.get(file.path) + '\\n');
+						return process(file, callback);
+					};
+					let concurrentError = '';
+					try {
+						await new WordShardStore(app, 'LexiBridge').edit([{path: 'LexiBridge/Alpha/apple-0.md', word: 'apple-0',
+							update: () => '# apple-0\\nThis write must be rejected'}]);
+					} catch (error) {
+						concurrentError = error.message;
+					}
+					const rejectedContent = await app.vault.cachedRead(shard);
+					const markdown = '# apple\\r\\n\\r\\n*italic*\\r\\n   ___ \\r\\n---\\r\\n\\\\---\\r\\n %%END%% \\r\\n';
+					const single = serializeShard([{word: 'apple', aliases: ['alias', 'literal|pipe'], filename: 'apple.md', markdown}]);
+					const roundTrip = parseShard(single, word => word + '.md')[0];
+					const mixed = [
+						{word: 'adopt', aliases: ['adopted'], filename: 'adopt.md', markdown: '---\\nword: adopt\\n---\\n\\n# adopt\\n\\nNote\\n'},
+						{word: 'apple', aliases: [], filename: 'apple.md', markdown: '# apple\\n\\nFruit\\n'},
+					];
+					const decoded = parseShard(serializeShard(mixed), word => word + '.md');
+					if (decoded.some((entry, index) => entry.markdown !== mixed[index].markdown)) throw Error('Mixed property templates changed original text');
+					return {applied, created, noChange, writesOnRepeat, deleted, restored, shardWords, markdown, roundTrip, concurrentError, rejectedContent};
+				}
 
 			export async function run() {
 				let stored = {};
@@ -216,7 +277,7 @@ await esbuild.build({
 	bundle: true, format: 'esm', platform: 'node', outfile, plugins: [obsidianShim],
 });
 
-const {run} = await import(pathToFileURL(outfile).href);
+const {run, runSharded} = await import(pathToFileURL(outfile).href);
 const result = await run();
 
 assert.deepEqual(result.getWordsCalls.sort(), ['a', 'b']);
@@ -278,4 +339,21 @@ assert.ok(!result.unknownStored.syncManifest.categories.a.syncedWords.includes('
 assert.equal(result.recoveryPlan.operations.filter(item => item.type === 'upload' && item.word === 'late').length, 0, 'late remote success must reconcile without duplicate upload');
 assert.equal(result.recoveryPlan.manifestNeedsRefresh, true);
 
+const sharded = await runSharded();
+assert.equal(sharded.applied.success, true, sharded.applied.errors.join('\n'));
+assert.equal(sharded.applied.stats.downloaded, 203);
+assert.deepEqual(sharded.created.sort(), ['a-2.md', 'a.md', 'b.md', 'other.md']);
+assert.equal(sharded.noChange.success, true);
+assert.equal(sharded.writesOnRepeat, 0, 'Repeated sharded sync must not write files');
+assert.equal(sharded.deleted.stats.trashedLocally, 1);
+assert.equal(sharded.restored, true);
+assert.equal(sharded.roundTrip.markdown, sharded.markdown);
+assert.deepEqual(sharded.roundTrip.aliases, ['alias', 'literal|pipe']);
+assert.equal(sharded.shardWords.length, 200);
+assert.ok(sharded.shardWords.includes('apple-0'), 'Undo must restore the original shard anchor');
+assert.match(sharded.concurrentError, /同步或其他编辑修改了/);
+assert.doesNotMatch(sharded.rejectedContent, /This write must be rejected/);
+assert.ok(sharded.rejectedContent.endsWith('\n\n'), 'The concurrent edit should remain');
+assert.doesNotMatch(sharded.rejectedContent, /lexibridge-word:|lexibridge-definition|%%END%%|%7B%22/);
+assert.match(sharded.rejectedContent, /^lexibridge-shard: 3$/m);
 console.log('Sync service tests passed');

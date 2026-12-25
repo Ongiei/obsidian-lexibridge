@@ -1,3 +1,4 @@
+import {isShardFile} from './word-shard-store';
 import {Editor, MarkdownFileInfo, MarkdownView, Menu, Notice, Plugin, TFile} from 'obsidian';
 import type LexiBridgePlugin from './main';
 import {DefinitionPopover} from './popover';
@@ -21,32 +22,44 @@ export function registerPluginCommands(plugin: RegistrationHost): void {
 	plugin.addCommand({
 		id: 'auto-link-current-section',
 		name: '链接当前章节中的词库单词',
-		editorCallback: (editor: Editor) => {
+		editorCheckCallback: (checking, editor) => {
+			if (plugin.settings.readingProvider === 'note-definitions') return false;
+			if (checking) return true;
 			void plugin.autoLinkDocument(editor, 'section');
+			return true;
 		}
 	});
 
 	plugin.addCommand({
 		id: 'auto-link-selection',
 		name: '链接选区中的词库单词',
-		editorCallback: (editor: Editor) => {
+		editorCheckCallback: (checking, editor) => {
+			if (plugin.settings.readingProvider === 'note-definitions') return false;
+			if (checking) return true;
 			void plugin.autoLinkDocument(editor, 'selection');
+			return true;
 		}
 	});
 
 	plugin.addCommand({
 		id: 'inspect-remove-word-links',
 		name: '检查并移除当前文档中的词库链接',
-		editorCallback: (editor: Editor) => {
+		editorCheckCallback: (checking, editor) => {
+			if (plugin.settings.readingProvider === 'note-definitions') return false;
+			if (checking) return true;
 			void plugin.inspectAndRemoveWordLinks(editor);
+			return true;
 		}
 	});
 
 	plugin.addCommand({
 		id: 'discover-missing-word-notes',
 		name: '发现当前文档中尚未创建的词条',
-		editorCallback: (editor: Editor) => {
+		editorCheckCallback: (checking, editor) => {
+			if (plugin.settings.readingProvider === 'note-definitions') return false;
+			if (checking) return true;
 			void plugin.discoverMissingWords(editor);
+			return true;
 		}
 	});
 
@@ -101,8 +114,11 @@ export function registerPluginCommands(plugin: RegistrationHost): void {
 	plugin.addCommand({
 		id: 'auto-link-document',
 		name: '自动链接当前文档',
-		editorCallback: (editor: Editor) => {
+		editorCheckCallback: (checking, editor) => {
+			if (plugin.settings.readingProvider === 'note-definitions') return false;
+			if (checking) return true;
 			void plugin.autoLinkDocument(editor);
+			return true;
 		}
 	});
 
@@ -213,7 +229,7 @@ function getYoudaoEnhancementWord(plugin: RegistrationHost): string | null {
 }
 
 function getWordFromWordNote(plugin: RegistrationHost, file: TFile): string | null {
-	if (!plugin.isWordNote(file.path)) return null;
+	if (!plugin.isWordNote(file.path) || isShardFile(plugin.app, file)) return null;
 	const frontmatter = plugin.app.metadataCache.getFileCache(file)?.frontmatter as unknown;
 	const frontmatterWord = frontmatter && typeof frontmatter === 'object'
 		? (frontmatter as Record<string, unknown>).word

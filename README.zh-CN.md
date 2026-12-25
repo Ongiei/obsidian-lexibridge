@@ -38,6 +38,8 @@ ECDICT 是默认释义来源。桌面端首次使用时从 [skywind3000/ECDICT](
 
 Anki 是可选的制卡出口。LexiBridge 通过本机 Anki Desktop 的 AnkiConnect 插件，把 Obsidian 单词笔记单向发送到 Anki；Obsidian 仍是卡片内容来源，Anki 负责复习进度、排程、暂停状态和 AnkiWeb 同步。
 
+在 **Anki → 预览卡片** 中可用本地单词切换正反面，查看当前模板和样式。预览不连接 Anki，也不执行脚本、加载外部资源或模拟特殊过滤器。
+
 同步会创建或更新专用笔记类型 `LexiBridge Vocabulary`，用稳定的 `LexiBridgeId` 字段识别本插件管理的笔记。更新时使用 AnkiConnect 的字段更新接口，不删除重建笔记，因此会保留已有 note/card ID 和复习历史。可在设置中编辑卡片正面、背面和 CSS；下次同步会更新对应 Anki 笔记类型。Markdown 文件中不会写入 Anki ID、HTML 注释、同步标记或同步 callout；历史 callout 也不会进入 Anki 卡片内容。
 
 全量发送前会先显示只读预览。源 Markdown 文件缺失时默认保留 Anki 笔记不动；可在预览中显式添加 `lexibridge::source-missing` 标签、暂停缺失源卡片，或在二次确认后永久删除缺失源 Anki 笔记。插件不会自动删除 Anki 笔记，且零源扫描会拒绝暂停或删除操作。
@@ -55,6 +57,20 @@ Anki 是可选的制卡出口。LexiBridge 通过本机 Anki Desktop 的 AnkiCon
 - 主动使用有道增强单个词条。
 - 可选的欧路生词本双向同步。
 - 可选将单词笔记发送到本机 Anki Desktop。
+
+### 词库分片与迁移
+
+在 **LexiBridge → 单词笔记** 选择 **每词独立笔记** 或 **按首字母分片**。所有分片直接保存到配置的词库目录，文件名为 `a.md`、`a-2.md`、`other.md` 等。每片收录到 200 词或 256 KiB 时，新词进入下一片。旧词在原位置更新。批量导入时，每个有变化的分片只写一次。
+
+通过 **合并为分片** 或 **拆回独立笔记** 转换已有词库。迁移保留属性和手写内容，转写支持的入链，写入目标后将旧文件移入废纸篓。如果存在词条内部的相对链接、指向整个分片的链接，或其他无法安全转换的引用，按提示处理后重试。请只在一台设备上迁移，等官方 Sync 完成后再在其他设备修改词库。
+
+在 **阅读** 中选择谁提供阅读释义。切到 **Note Definitions** 后，LexiBridge 关闭正文标记、悬浮预览、自动链接命令和收词时自动插入链接。手动查询、收词、欧路同步和 Anki 仍可用。请另行启用 Note Definitions 并注册词库目录。已有独立笔记可在 Note Definitions 把默认文件类型设为 **Atomic**，分片文件自带 `def-type: consolidated`。切回 LexiBridge 时，在社区插件中关闭 Note Definitions。 [Note Definitions 格式](https://github.com/dominiclet/obsidian-note-definitions#definition-rules)
+
+在 **单词笔记 → 修复旧版分片 → 升级分片** 可将旧分片的编码注释移出正文。共用属性模板和逐词差异保存在文件顶部的 YAML 中，已有根目录分片原地更新。别名按 Note Definitions 格式写在每个词的标题下，只指向该词。逐词属性会保留、可在 LexiBridge 预览查看，拆回后恢复为单词笔记的 YAML。Obsidian 原生属性和 Bases 仍按整个文件处理。
+
+### 官方 Obsidian Sync 排除
+
+LexiBridge 的 **生词本同步** 页提供当前目录和官方设置说明。在 **Obsidian 设置 → Sync → 排除文件夹 → 管理** 选择词库目录，库内其他内容可以继续同步。每台设备单独设置。排除后，该设备的词库新增和修改不会经官方 Sync 传输，已上传的文件仍留在远端。 [官方 Sync 设置](https://help.obsidian.md/sync/settings)
 
 ## Installation and quick start (English)
 

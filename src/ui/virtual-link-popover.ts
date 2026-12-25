@@ -1,3 +1,6 @@
+import {parseLinktext} from 'obsidian';
+import {wordKey} from '../word-shard-format';
+import {isShardFile, readWordProperties, originalWordPath, readShard} from '../word-shard-store';
 import {App, MarkdownRenderChild, MarkdownRenderer, setIcon, setTooltip, TFile} from 'obsidian';
 import {getVirtualLinkPreviewMarkdown} from '../utils/virtual-link-preview';
 
@@ -124,7 +127,8 @@ export class VirtualLinkPopover {
 	}
 
 	private async renderPreview(container: HTMLElement): Promise<void> {
-		const path = this.target.endsWith('.md') ? this.target : `${this.target}.md`;
+		const {path: targetPath, subpath} = parseLinktext(this.target);
+		const path = targetPath.endsWith('.md') ? targetPath : `${targetPath}.md`;
 		const file = this.app.vault.getAbstractFileByPath(path);
 		container.empty();
 		if (!(file instanceof TFile)) {
@@ -133,7 +137,9 @@ export class VirtualLinkPopover {
 		}
 
 		try {
-			const markdown = getVirtualLinkPreviewMarkdown(await this.app.vault.cachedRead(file));
+			const content = await this.app.vault.cachedRead(file);
+			const entry = isShardFile(this.app, file) ? readShard(content).find(item => wordKey(item.word) === wordKey(subpath.slice(1))) : null;
+			const markdown = getVirtualLinkPreviewMarkdown(isShardFile(this.app, file) ? entry?.markdown ?? '' : content);
 			if (this.closed) return;
 			if (!markdown) {
 				container.createSpan({cls: 'lexibridge-message', text: '词条笔记暂无可预览正文。'});
@@ -141,8 +147,20 @@ export class VirtualLinkPopover {
 			}
 			this.renderChild = new MarkdownRenderChild(container);
 			this.renderChild.load();
-			await MarkdownRenderer.render(this.app, markdown, container, file.path, this.renderChild);
-			if (!this.closed) this.position();
+			await MarkdownRenderer.render(this.app, markdown, container, entry ? originalWordPath(file.path, entry) : file.path, this.renderChild);
+			if (this.closed) return;
+			if (entry) {
+				const properties = {...readWordProperties(entry.markdown), word: entry.word, aliases: entry.aliases};
+				const details = container.createEl('details');
+				details.createEl('summary', {text: '词条属性'});
+				const list = details.createEl('dl');
+				for (const [key, value] of Object.entries(properties)) {
+					if (key === 'def-type' || value === undefined || value === null) continue;
+					list.createEl('dt', {text: key});
+					list.createEl('dd', {text: Array.isArray(value) ? value.join(' · ') : typeof value === 'object' ? JSON.stringify(value) : String(value as string | number | boolean)});
+				}
+			}
+			this.position();
 		} catch (error) {
 			if (this.closed) return;
 			container.createSpan({

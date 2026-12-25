@@ -23,6 +23,11 @@ export function renderAnkiSettingsSection(containerEl: HTMLElement, plugin: Lexi
 		});
 
 	new Setting(containerEl)
+		.setName('卡片预览')
+		.setDesc('用本地单词查看正反面，无需连接 Anki。')
+		.addButton(button => button.setButtonText('预览卡片').onClick(() => plugin.previewLocalCard()));
+
+	new Setting(containerEl)
 		.setName('连接状态')
 		.setDesc('测试连接只请求 AnkiConnect 版本号，不会发送单词笔记内容。')
 		.addButton(button => {

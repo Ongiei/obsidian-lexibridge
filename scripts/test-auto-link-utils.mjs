@@ -99,6 +99,8 @@ const obsidianShim = {
 		build.onLoad({filter: /.*/, namespace: 'obsidian-shim'}, () => ({
 			loader: 'js',
 			contents: `
+				export function parseYaml() { return {}; }
+				export function stringifyYaml(value) { return JSON.stringify(value); }
 				export class TFolder { constructor(path, children = []) { this.path = path; this.children = children; } }
 				export class TFile { constructor(path) { this.path = path; this.basename = path.split('/').pop().replace(/\\.md$/, ''); this.extension = 'md'; } }
 			`,

@@ -1,3 +1,5 @@
+import {shardLink} from './word-shard-format';
+import {isShardFile, scanShardWords} from './word-shard-store';
 import {App, TFolder} from 'obsidian';
 import {LexiBridgeSettings} from './settings';
 import {getLemma} from './lemmatizer';
@@ -34,6 +36,8 @@ export interface AutoLinkRange {
 }
 
 export class AutoLinkService {
+	private shardTargets = new Map<string, string>();
+	private shardRefresh = 0;
 	private localWordCache: Map<string, string> | null = null;
 
 	constructor(private app: App, private settings: LexiBridgeSettings) {}
@@ -42,12 +46,26 @@ export class AutoLinkService {
 		this.localWordCache = null;
 	}
 
+	async refreshShardIndex(): Promise<void> {
+		const revision = ++this.shardRefresh;
+		const records = await scanShardWords(this.app, this.settings.folderPath);
+		if (revision !== this.shardRefresh) return;
+		const words = new Map<string, string>();
+		for (const {file, entry} of records) {
+			const link = shardLink(file.path, entry.word);
+			for (const word of [entry.word, ...entry.aliases]) words.set(word.toLowerCase(), link);
+		}
+		this.shardTargets = words;
+		this.invalidateCache();
+	}
+
 	buildLocalWordCache(): Map<string, string> {
 		if (this.localWordCache) return this.localWordCache;
-		const words = new Map<string, string>();
+		const words = new Map(this.shardTargets);
 		const folder = this.app.vault.getAbstractFileByPath(this.settings.folderPath);
 		if (folder instanceof TFolder) {
 			for (const file of getMarkdownFilesRecursively(folder)) {
+				if (isShardFile(this.app, file)) continue;
 				const target = file.path.replace(/\.md$/i, '');
 				words.set(file.basename.toLowerCase(), target);
 				const rawFrontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter as unknown;
@@ -82,7 +100,9 @@ export class AutoLinkService {
 		for (const line of content.split('\n')) {
 			for (const target of findWikiLinkTargets(line)) {
 				const normalizedTarget = normalizeTarget(target);
+				const base = normalizedTarget.split('#')[0] || normalizedTarget;
 				linkedTargets.add(normalizeTarget(localWords.get(normalizedTarget) || target));
+				if (base !== normalizedTarget) linkedTargets.add(normalizeTarget(localWords.get(base) || base));
 			}
 		}
 		for (const segment of this.getEditableSegments(content)) {
@@ -136,14 +156,15 @@ export class AutoLinkService {
 			canonicalTargets.set(normalizeTarget(target.split('/').pop() || target), target);
 		}
 		const occurrences: AutoLinkOccurrence[] = [];
-		const pattern = /\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|([^\]]+))?\]\]/g;
+		const pattern = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g;
 		for (const segment of this.getEditableSegments(content, true)) {
 			pattern.lastIndex = 0;
 			let match: RegExpExecArray | null;
 			while ((match = pattern.exec(segment.text)) !== null) {
 				const rawTarget = match[1];
 				if (!rawTarget) continue;
-				const target = canonicalTargets.get(normalizeTarget(rawTarget));
+				const normalized = normalizeTarget(rawTarget);
+				const target = canonicalTargets.get(normalized) ?? canonicalTargets.get(normalized.split('#')[0] || normalized);
 				if (!target) continue;
 				const basename = target.split('/').pop() || target;
 				const display = match[2] || basename;
@@ -194,6 +215,7 @@ export class AutoLinkService {
 	}
 
 	private getPreferredLinkTarget(target: string, sourcePath?: string): string {
+		if (target.includes('#')) return target;
 		const parts = target.split('/');
 		const basename = parts[parts.length - 1] || target;
 		if (!sourcePath) return basename;
@@ -218,7 +240,7 @@ export class AutoLinkService {
 
 function findWikiLinkTargets(text: string): string[] {
 	const targets: string[] = [];
-	const pattern = /\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/g;
+	const pattern = /\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g;
 	let match: RegExpExecArray | null;
 	while ((match = pattern.exec(text)) !== null) {
 		const target = match[1];

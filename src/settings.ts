@@ -1,3 +1,4 @@
+import type {WordStorageMode} from './word-storage-migration';
 import {App, Notice, Platform, PluginSettingTab, Setting} from "obsidian";
 import type {SettingDefinitionItem} from "obsidian";
 import LexiBridgePlugin from "./main";
@@ -32,6 +33,8 @@ export type VirtualLinkClickAction = 'preview' | 'open-note' | 'convert-link';
 
 export interface LexiBridgeSettings {
 	folderPath: string;
+	wordStorageMode: WordStorageMode;
+	readingProvider: 'lexibridge' | 'note-definitions';
 	frontmatterTemplate: string;
 	bodyTemplate: string;
 	protectedHeadings: string[];
@@ -66,6 +69,8 @@ export interface LexiBridgeSettings {
 
 export const DEFAULT_SETTINGS: LexiBridgeSettings = {
 	folderPath: 'LexiBridge',
+	wordStorageMode: 'individual',
+	readingProvider: 'lexibridge',
 	frontmatterTemplate: DEFAULT_FRONTMATTER_TEMPLATE,
 	bodyTemplate: DEFAULT_BODY_TEMPLATE,
 	protectedHeadings: ['笔记', 'Notes'],
@@ -431,6 +436,25 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 			.setHeading();
 
 		new Setting(containerEl)
+			.setName('阅读释义由谁提供')
+			.setDesc('交给 Note Definitions 后，LexiBridge 停用正文标记、悬浮预览、自动链接及自动插入链接。词典查询、词条写入、欧路同步和 Anki 继续可用。')
+			.addDropdown(dropdown => dropdown
+				.addOption('lexibridge', 'LexiBridge')
+				.addOption('note-definitions', 'Note Definitions')
+				.setValue(this.plugin.settings.readingProvider)
+				.onChange(async value => {
+					this.plugin.settings.readingProvider = value === 'note-definitions' ? 'note-definitions' : 'lexibridge';
+					await this.plugin.saveSettings();
+					this.plugin.updateRibbonIcons();
+					this.plugin.refreshVirtualLinks();
+					this.refresh('reading');
+				}));
+		new Setting(containerEl)
+			.setName('Note Definitions 设置')
+			.setDesc('在 Note Definitions 中注册当前词库目录。已有独立笔记可在 Note Definitions 中把默认文件类型设为 Atomic，或逐个登记。分片文件自带 Consolidated 标记。切回 LexiBridge 时，请在社区插件中关闭 Note Definitions。');
+		if (this.plugin.settings.readingProvider === 'note-definitions') return;
+
+		new Setting(containerEl)
 			.setName('仅链接首次出现')
 			.setDesc('只给文档中每个单词的第一次出现添加双链')
 			.addToggle((toggle) => {
@@ -608,6 +632,31 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 	}
 
 	private renderTemplateSection(containerEl: HTMLElement): void {
+		new Setting(containerEl).setName('词库存储').setHeading();
+		new Setting(containerEl)
+			.setName('词条存储方式')
+			.setDesc('决定新词的存储位置。按首字母分片将 a.md、a-2.md 等文件直接写入词库目录，每份最多收录约 200 词或 256 KiB。')
+			.addDropdown(dropdown => dropdown
+				.addOption('individual', '每词独立笔记')
+				.addOption('sharded', '按首字母分片')
+				.setValue(this.plugin.settings.wordStorageMode)
+				.onChange(async value => {
+					this.plugin.settings.wordStorageMode = value === 'sharded' ? 'sharded' : 'individual';
+					await this.plugin.saveSettings();
+				}));
+		new Setting(containerEl)
+			.setName('转换现有词库')
+			.setDesc('转换完成后切换存储方式。旧文件移入废纸篓；存在无法安全转写的链接或重名冲突时会中止。')
+			.addButton(button => button.setButtonText('合并为分片').onClick(() =>
+				this.plugin.requestStorageMigration('sharded', () => this.refresh('notes'))))
+			.addButton(button => button.setButtonText('拆回独立笔记').onClick(() =>
+				this.plugin.requestStorageMigration('individual', () => this.refresh('notes'))));
+		new Setting(containerEl)
+			.setName('修复旧版分片')
+			.setDesc('将旧版正文中的编码注释移到文件顶部的 YAML，保留词条属性和别名。旧子目录分片会移入词库目录。')
+			.addButton(button => button.setButtonText('升级分片').onClick(() =>
+				this.plugin.requestStorageMigration('relocate', () => this.refresh('notes'))));
+
 		new Setting(containerEl)
 			.setName('单词笔记')
 			.setHeading();
@@ -720,6 +769,18 @@ export class LexiBridgeSettingTab extends PluginSettingTab {
 	}
 
 	private renderSyncSection(containerEl: HTMLElement): void {
+		new Setting(containerEl).setName('Obsidian Sync').setHeading();
+		new Setting(containerEl)
+			.setName('排除词库目录')
+			.setDesc(`保持官方 Sync 开启，进入设置 → Sync → 排除文件夹 → 管理，选择「${this.plugin.settings.folderPath}」。每台设备分别设置，已上传的文件会留在远端；排除后该设备的新词与编辑不会经官方 Sync 传输。`)
+			.addButton(button => button.setButtonText('复制目录').onClick(async () => {
+				await activeWindow.navigator.clipboard.writeText(this.plugin.settings.folderPath);
+				new Notice('已复制词库目录。');
+			}))
+			.addButton(button => button.setButtonText('官方说明').onClick(() => {
+				activeWindow.open('https://help.obsidian.md/sync/settings');
+			}));
+
 		new Setting(containerEl)
 			.setName('欧路云端同步')
 			.setHeading();

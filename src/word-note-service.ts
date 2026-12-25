@@ -1,3 +1,5 @@
+import {wordKey} from './word-shard-format';
+import {atomicDefinition, isShardFile, scanShardWords, withWordStorage, WordShardStore} from './word-shard-store';
 import {App, Editor, Notice, TFile, TFolder} from 'obsidian';
 import {LexiBridgeSettings} from './settings';
 import {DictEntry} from './types';
@@ -61,8 +63,10 @@ export class WordNoteService {
 			preserveTitleCase: editor ? !this.isSentenceInitial(editor) : false,
 		});
 
-		await this.writeWordFile(noteWord, entry, searchWord, source);
-		this.replaceSelectedTextWithLink(editor, noteWord);
+		const target = await this.writeWordFile(noteWord, entry, searchWord, source);
+		if (target && this.getSettings().readingProvider !== 'note-definitions') {
+			this.replaceSelectedTextWithLink(editor, target);
+		}
 	}
 
 	generateMarkdown(
@@ -97,7 +101,7 @@ export class WordNoteService {
 		entry: DictEntry,
 		originalWord?: string,
 		source: DictionaryProviderId = 'ecdict'
-	): Promise<void> {
+	): Promise<string | undefined> {
 		const noteWord = sanitizeWord(word);
 		if (!noteWord) {
 			new Notice('无法创建空白单词文件。');
@@ -109,37 +113,42 @@ export class WordNoteService {
 		const filePath = `${folderPath}/${fileName}`;
 
 		try {
-			const folder = this.app.vault.getAbstractFileByPath(folderPath);
-			if (!folder) {
-				await this.app.vault.createFolder(folderPath);
-			} else if (!(folder instanceof TFolder)) {
-				throw new Error(`单词笔记路径已被文件占用: ${folderPath}`);
+			if (!await this.confirmGeneratedContent(noteWord, entry, originalWord, source)) return;
+			const target = await withWordStorage(this.app, async () => {
+				const folder = this.app.vault.getAbstractFileByPath(folderPath);
+				if (!folder) await this.app.vault.createFolder(folderPath);
+				else if (!(folder instanceof TFolder)) throw new Error(`词库路径已被占用：${folderPath}`);
+				const markdown = this.generateMarkdown(noteWord, entry, originalWord, source);
+				const merge = (current: string | undefined): string => current === undefined
+					? markdown
+					: MarkdownGenerator.mergeWithExisting(current, markdown, settings.protectedHeadings);
+				const existingFile = this.app.vault.getAbstractFileByPath(filePath);
+				if (existingFile instanceof TFile && !isShardFile(this.app, existingFile)) {
+					await this.app.vault.process(existingFile, current => {
+						const content = merge(current);
+						return settings.readingProvider === 'note-definitions' ? atomicDefinition(content) : content;
+					});
+					return noteWord;
+				}
+				if (existingFile && !(existingFile instanceof TFile)) throw new Error(`单词笔记路径已被占用：${filePath}`);
+				const matches = (await scanShardWords(this.app, folderPath)).filter(record => wordKey(record.entry.word) === wordKey(noteWord));
+				const previous = matches.find(record => record.path === filePath) ?? matches[0];
+				if (settings.wordStorageMode === 'sharded' || previous) {
+					const edit = {path: previous?.path ?? filePath, word: previous?.entry.word ?? noteWord, update: merge};
+					return (await new WordShardStore(this.app, folderPath).apply([edit])).get(edit);
+				}
+				await this.app.vault.create(filePath, settings.readingProvider === 'note-definitions' ? atomicDefinition(markdown) : markdown);
+				return noteWord;
+			});
+			if (target) {
+				await this.app.workspace.openLinkText(target === noteWord ? filePath : target, '', true);
+				new Notice(`已保存词条：${noteWord}`);
 			}
-
-			const existingFile = this.app.vault.getAbstractFileByPath(filePath);
-			const markdown = this.generateMarkdown(noteWord, entry, originalWord, source);
-
-			if (!await this.confirmGeneratedContent(noteWord, entry, originalWord, source)) {
-				new Notice('已取消写入单词文件');
-				return;
-			}
-
-			if (existingFile instanceof TFile) {
-				await this.app.vault.process(existingFile, currentContent =>
-					MarkdownGenerator.mergeWithExisting(currentContent, markdown, settings.protectedHeadings)
-				);
-				new Notice(`已更新单词文件: ${fileName}`);
-			} else if (existingFile) {
-				throw new Error(`单词笔记路径已被文件夹占用: ${filePath}`);
-			} else {
-				await this.app.vault.create(filePath, markdown);
-				new Notice(`已创建单词文件: ${fileName}`);
-			}
-
-			await this.app.workspace.openLinkText(filePath, '', true);
+			return target;
 		} catch (error) {
-			new Notice(`创建单词文件失败: ${fileName}`);
+			new Notice(`保存词条失败：${error instanceof Error ? error.message : fileName}`);
 			console.error('Error creating word file:', error);
+			return undefined;
 		}
 	}
 
@@ -182,7 +191,7 @@ export class WordNoteService {
 		});
 	}
 
-	private replaceSelectedTextWithLink(editor: Editor | undefined, lemma: string): void {
+	private replaceSelectedTextWithLink(editor: Editor | undefined, target: string): void {
 		if (!editor) {
 			return;
 		}
@@ -193,10 +202,10 @@ export class WordNoteService {
 		}
 
 		const originalText = selectedText.trim();
-		if (lemma === originalText) {
-			editor.replaceSelection(`[[${lemma}]]`);
+		if (target === originalText) {
+			editor.replaceSelection(`[[${target}]]`);
 		} else {
-			editor.replaceSelection(`[[${lemma}|${originalText}]]`);
+			editor.replaceSelection(`[[${target}|${originalText}]]`);
 		}
 	}
 }

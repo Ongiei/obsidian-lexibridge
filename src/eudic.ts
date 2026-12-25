@@ -131,7 +131,11 @@ export class EudicService {
 		}
 
 		const data = response.json as EudicWordsResponse;
-		return data.data || [];
+		if (!Array.isArray(data?.data) || data.data.some(item => typeof item?.word !== 'string' || !item.word.trim())
+			|| (typeof data.total === 'number' && data.total > page * pageSize + data.data.length && data.data.length < pageSize)) {
+			throw new Error('欧路返回的单词列表不完整，已停止同步');
+		}
+		return data.data;
 	}
 
 	async deleteWords(categoryId: string, words: string[], language: string = 'en'): Promise<string> {
